@@ -1,7 +1,7 @@
 var filesToCache = [
   "DEMO.pk3",
   "Quake3.htm",
-  "Quake3.js",
+  "Quake3.min.js",
   "Quake3.json",
   "Quake3FavIcon_192x192.png",
   "Quake3FavIcon_512x512.png",
