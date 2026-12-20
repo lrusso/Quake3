@@ -1,0 +1,9 @@
+{
+  "name": "quake3js-tools",
+  "private": true,
+  "description": "Tools to check the Quake3JS port (not needed to play)",
+  "license": "GPL-2.0",
+  "dependencies": {
+    "acorn": "^8.19.2"
+  }
+}
