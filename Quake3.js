@@ -80253,12 +80253,16 @@
   ===========================================================================
   */
   // qgl.js -- the OpenGL 1.x functions of renderercommon/qgl.h, emulated on
-  // WebGL 1
+  // WebGL 2 or WebGL 1
   //
   // JS: the renderer keeps the C code and calls qgl* functions with the
   // OpenGL 1.x semantics. This file implements exactly the functions and
-  // enums that renderergl1, renderercommon and sdl_glimp use, on the WebGL 1
-  // context that GLimp_Init (sdl_glimp.js) creates and gives to QGL_Init.
+  // enums that renderergl1, renderercommon and sdl_glimp use, on the WebGL 2
+  // context (WebGL 1 where the browser has no WebGL 2) that GLimp_Init
+  // (sdl_glimp.js) creates and gives to QGL_Init. Both draw the same: the
+  // shaders are GLSL ES 1.00, and the limits of WebGL 1 on textures are kept
+  // on WebGL 2; WebGL 2 only has 32 bit indexes and depth textures without
+  // extensions.
   //
   // Contract:
   //
@@ -80282,8 +80286,8 @@
   //         The array is read when the drawing happens, like client arrays
   //         in GL.
   //     qglDrawElements(mode, count, type, indices, offset)
-  //         type GL_UNSIGNED_INT (GL_INDEX_TYPE) takes a Uint32Array (indexes
-  //         above 65535 need OES_element_index_uint)
+  //         type GL_UNSIGNED_INT (GL_INDEX_TYPE) takes a Uint32Array (on
+  //         WebGL 1, indexes above 65535 need OES_element_index_uint)
   //     qglVertex3fv(v, offset), qglTexCoord2fv(v, offset),
   //     qglColor4ubv(v, offset)
   //         v is any array-like (plain array or typed array)
@@ -80298,15 +80302,15 @@
   //         (GL_RGB, GL_RGBA, GL_RGB8, GL_RGBA8, GL_RGB5, GL_RGBA4,
   //         GL_LUMINANCE, GL_LUMINANCE8, GL_LUMINANCE_ALPHA,
   //         GL_LUMINANCE8_ALPHA8, 1 to 4) are converted to what WebGL 1
-  //         accepts, keeping the GL base format (an RGB texture has alpha 1, a
+  //         and 2 accept, keeping the GL base format (an RGB texture has alpha 1, a
   //         luminance texture replicates its red byte). The texture keeps 8
   //         bits per channel (GL_RGB5 and GL_RGBA4 are not reduced).
   //     qglReadPixels(x, y, width, height, format, type, pixels, offset)
   //         fills the Uint8Array pixels (GL_RGB or GL_RGBA, GL_UNSIGNED_BYTE,
   //         rows padded to GL_PACK_ALIGNMENT, 4, like GL), or the
   //         Float32Array pixels with depth values (GL_DEPTH_COMPONENT,
-  //         GL_FLOAT; needs WEBGL_depth_texture, without it every depth reads
-  //         as 1.0)
+  //         GL_FLOAT; WebGL 1 needs WEBGL_depth_texture, without it every
+  //         depth reads as 1.0)
   //     qglDeleteTextures(n, textures)  textures is an array of names
   // - Outputs become return values:
   //     qglGetIntegerv(pname)           returns the number
@@ -80351,8 +80355,8 @@
   //   the frame when the script returns).
   // - Differences left: GL_CLAMP clamps to the edge (WebGL has no texture
   //   border; the renderer uses GL_CLAMP_TO_EDGE anyway), a texture whose size
-  //   is not a power of two is clamped to the edge and not mipmapped (WebGL 1;
-  //   tr_image only makes power of two textures), a mipmap filter on a texture
+  //   is not a power of two is clamped to the edge and not mipmapped (WebGL 1,
+  //   also on WebGL 2; tr_image only makes power of two textures), a mipmap filter on a texture
   //   without all its mipmaps uses the level 0 image, line widths above 1 may
   //   be drawn 1 pixel wide (most WebGL implementations).
   //
@@ -80571,7 +80575,8 @@
   // floats per vertex of the immediate mode buffer: xyzw, rgba, st0, st1
   var QGL_IMM_FLOATS = 12
 
-  var qgl_gl = null // the WebGLRenderingContext
+  var qgl_gl = null // the WebGLRenderingContext or WebGL2RenderingContext
+  var qgl_webgl2 = false // whether qgl_gl is a WebGL 2 context
   var qgl_extUint = null // OES_element_index_uint
   var qgl_extAniso = null // EXT_texture_filter_anisotropic
   var qgl_extDepthTexture = null // WEBGL_depth_texture
@@ -80844,19 +80849,22 @@
       0
     )
 
-    // a depth texture lets qglReadPixels read depth values (tr_flares)
-    if (qgl_extDepthTexture) {
+    // a depth texture lets qglReadPixels read depth values (tr_flares); WebGL
+    // 2 has them, with a sized internal format
+    if (qgl_webgl2 || qgl_extDepthTexture) {
       qgl_fboDepthTexture = gl.createTexture()
       gl.bindTexture(gl.TEXTURE_2D, qgl_fboDepthTexture)
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
-        gl.DEPTH_STENCIL,
+        qgl_webgl2 ? gl.DEPTH24_STENCIL8 : gl.DEPTH_STENCIL,
         width,
         height,
         0,
         gl.DEPTH_STENCIL,
-        qgl_extDepthTexture.UNSIGNED_INT_24_8_WEBGL,
+        qgl_webgl2
+          ? gl.UNSIGNED_INT_24_8
+          : qgl_extDepthTexture.UNSIGNED_INT_24_8_WEBGL,
         null
       )
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
@@ -80946,20 +80954,25 @@
     qgl_depthFboHeight = 0
   }
 
-  // JS: starts the emulation on a WebGL 1 context, with a framebuffer of
-  // width x height. Returns false when the context cannot do it.
+  // JS: starts the emulation on a WebGL 2 or WebGL 1 context, with a
+  // framebuffer of width x height. Returns false when the context cannot do
+  // it.
   function QGL_Init(gl, width, height) {
     var i
     var identity = new Uint8Array(256 * 3)
 
     qgl_gl = gl
-    qgl_extUint = gl.getExtension("OES_element_index_uint")
+    // the version of a WebGL 2 context starts with "WebGL 2.0"
+    qgl_webgl2 = String(gl.getParameter(gl.VERSION)).indexOf("WebGL 2") === 0
+    // WebGL 2 has 32 bit indexes and depth textures without these extensions
+    qgl_extUint = qgl_webgl2 ? null : gl.getExtension("OES_element_index_uint")
     qgl_extAniso =
       gl.getExtension("EXT_texture_filter_anisotropic") ||
       gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic")
-    qgl_extDepthTexture =
-      gl.getExtension("WEBGL_depth_texture") ||
-      gl.getExtension("WEBKIT_WEBGL_depth_texture")
+    qgl_extDepthTexture = qgl_webgl2
+      ? null
+      : gl.getExtension("WEBGL_depth_texture") ||
+        gl.getExtension("WEBKIT_WEBGL_depth_texture")
 
     qgl_st = new qgl_state_t()
     qgl_error = GL_NO_ERROR
@@ -81032,7 +81045,7 @@
     gl.uniform1i(gl.getUniformLocation(qgl_presentProgram, "u_color"), 0)
     gl.uniform1i(gl.getUniformLocation(qgl_presentProgram, "u_gamma"), 1)
 
-    if (qgl_extDepthTexture) {
+    if (qgl_webgl2 || qgl_extDepthTexture) {
       // reads depth values: 24 bits packed in the red, green and blue bytes
       qgl_depthProgram = QGL_LinkProgram(
         "attribute vec4 a_pos;\n" +
@@ -81687,7 +81700,7 @@
     if (st.locked && st.lockFirst + st.lockCount > numVerts) {
       numVerts = st.lockFirst + st.lockCount
     }
-    if (maxIndex >= 65536 && !qgl_extUint) {
+    if (maxIndex >= 65536 && !qgl_webgl2 && !qgl_extUint) {
       QGL_SetError(GL_INVALID_VALUE)
       return
     }
@@ -82912,7 +82925,8 @@
     return dst.subarray(0, n * dstComps)
   }
 
-  // Gives the texture parameters to WebGL, with the limits of WebGL 1
+  // Gives the texture parameters to WebGL, with the limits of WebGL 1 (also on
+  // WebGL 2, so both draw the same)
   function QGL_ApplyTexParams(t) {
     var gl = qgl_gl
     var npot = !QGL_IsPowerOfTwo(t.width) || !QGL_IsPowerOfTwo(t.height)
@@ -83113,7 +83127,7 @@
         return gl.getParameter(gl.RENDERER)
       case GL_VERSION:
         // OpenGL 1.3 (multitexture and edge clamp are core), emulated
-        return "1.3 Quake3JS emulation on WebGL 1"
+        return "1.3 Quake3JS emulation on WebGL " + (qgl_webgl2 ? "2" : "1")
 
       case GL_EXTENSIONS:
         return QGL_ExtensionsString()
@@ -83163,7 +83177,7 @@
     var bytes
 
     if (!qgl_fboDepthTexture) {
-      // JS: without WEBGL_depth_texture there is no way to read depth
+      // JS: WebGL 1 without WEBGL_depth_texture has no way to read depth
       for (i = 0; i < n; i++) {
         pixels[offset + i] = 1.0
       }
@@ -114792,7 +114806,7 @@
     if (r_measureOverdraw.integer) {
       sum = 0
 
-      // JS: WebGL 1 cannot read the stencil buffer: qglReadPixels leaves the
+      // JS: WebGL cannot read the stencil buffer: qglReadPixels leaves the
       // array at 0 (and sets GL_INVALID_ENUM), so the overdraw counts 0
       stencilReadback = new Uint8Array(glConfig.vidWidth * glConfig.vidHeight)
       qglReadPixels(
@@ -119430,8 +119444,9 @@
   // sdl_glimp.js -- port of code/sdl/sdl_glimp.c
   //
   // JS: the SDL window is the canvas of the page (sys_canvas, declared in
-  // sys_main.js) and the OpenGL context is a WebGL 1 context of it, on which
-  // qgl.js emulates OpenGL 1.3 with the extensions the renderer uses. The
+  // sys_main.js) and the OpenGL context is a WebGL 2 context of it (WebGL 1
+  // where the browser has no WebGL 2), on which qgl.js emulates OpenGL 1.3
+  // with the extensions the renderer uses. The
   // renderer draws into a framebuffer of the size of the mode; GLimp_EndFrame
   // copies it to the canvas through the gamma ramp of GLimp_SetGamma
   // (sdl_gamma.js), so hardware gamma is supported. Sys_GLimpSafeInit,
@@ -119717,7 +119732,7 @@
         PRINT_ALL,
         "SDL_GL_CreateContext() for " +
           contextName +
-          " context failed: WebGL 1 is not available\n"
+          " context failed: WebGL is not available\n"
       )
       ri.Printf(PRINT_ALL, "Couldn't get a visual\n")
       return RSERR_INVALID_MODE
@@ -119779,8 +119794,11 @@
     return RSERR_OK
   }
 
-  // JS: SDL_GL_CreateContext: a WebGL 1 context without its own alpha, depth
-  // and stencil (qgl.js draws into its own framebuffer)
+  // JS: SDL_GL_CreateContext: a WebGL 2 context, or a WebGL 1 context where
+  // the browser has no WebGL 2 (as in the asm.js build, whose sdl_glimp.c
+  // asks for OpenGL ES 3.0, then 2.0), without its own alpha, depth and
+  // stencil (qgl.js draws into its own framebuffer). On vid_restart the
+  // canvas gives back the context it already has.
   function GLimp_CreateContext(canvas) {
     var attributes = {
       alpha: false,
@@ -119790,15 +119808,16 @@
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
     }
+    var names = ["webgl2", "webgl", "experimental-webgl"]
     var gl = null
+    var i
 
-    try {
-      gl = canvas.getContext("webgl", attributes)
-      if (!gl) {
-        gl = canvas.getContext("experimental-webgl", attributes)
+    for (i = 0; i < names.length && !gl; i++) {
+      try {
+        gl = canvas.getContext(names[i], attributes)
+      } catch (err) {
+        gl = null
       }
-    } catch (err) {
-      gl = null
     }
     return gl
   }
