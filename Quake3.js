@@ -814,6 +814,12 @@
   }
 
   function Q_stricmp(s1, s2) {
+    // JS: the same string is equal without a walk through its characters
+    // (R_FindShader compares the name of each surface of a map with the
+    // shaders already loaded)
+    if (s1 === s2 && typeof s1 === "string") {
+      return 0
+    }
     return s1 !== null && s1 !== undefined && s2 !== null && s2 !== undefined
       ? Q_stricmpn(s1, s2, 99999)
       : -1
@@ -1710,18 +1716,127 @@
     }
   }
 
+  // JS: the loop of C calls COM_ParseExt(p, qtrue) for each token. Here its
+  // steps are written out, so that a token is not copied into a string only
+  // to be compared with "{" and "}": the same positions, white space,
+  // comments, quotes and lines (com_lines, com_tokenline), and com_token gets
+  // the last token. ScanAndLoadShaderFiles skips every shader of the scripts
+  // with it on each R_Init.
   function SkipBracedSection(p, depth) {
-    var token
+    var data = p.data
+    var len = data.length
+    var i = p.pos
+    var c = 0
+    var start = 0
+    var end = 0
+    var hasToken = false
+
     do {
-      token = COM_ParseExt(p, true)
-      if (token.length === 1) {
-        if (token === "{") {
+      com_tokenline = 0
+      hasToken = false
+
+      if (i < 0) {
+        break
+      }
+
+      while (true) {
+        // skip whitespace (as COM_ParseExt: a byte 128-255 too, and a 0 or
+        // the end of the text ends it)
+        while (true) {
+          c = i < len ? data.charCodeAt(i) : 0
+          if (c > 32 && c < 128) {
+            break
+          }
+          if (!c) {
+            i = -1
+            break
+          }
+          if (c === 10) {
+            com_lines = com_lines + 1
+          }
+          i = i + 1
+        }
+        if (i < 0) {
+          break
+        }
+        // skip double slash comments
+        if (c === 47 && data.charCodeAt(i + 1) === 47) {
+          i = i + 2
+          while (i < len && data.charCodeAt(i) && data.charCodeAt(i) !== 10) {
+            i = i + 1
+          }
+        } else if (c === 47 && data.charCodeAt(i + 1) === 42) {
+          // skip /* */ comments
+          i = i + 2
+          while (
+            i < len &&
+            data.charCodeAt(i) &&
+            (data.charCodeAt(i) !== 42 || data.charCodeAt(i + 1) !== 47)
+          ) {
+            if (data.charCodeAt(i) === 10) {
+              com_lines = com_lines + 1
+            }
+            i = i + 1
+          }
+          if (i < len && data.charCodeAt(i)) {
+            i = i + 2
+          }
+        } else {
+          break
+        }
+      }
+      if (i < 0) {
+        break
+      }
+
+      com_tokenline = com_lines
+      hasToken = true
+
+      if (c === 34) {
+        // handle quoted strings
+        i = i + 1
+        start = i
+        while (true) {
+          c = i < len ? data.charCodeAt(i) : 0
+          if (c === 34 || !c) {
+            end = i
+            i = i < len ? i + 1 : i
+            break
+          }
+          if (c === 10) {
+            com_lines = com_lines + 1
+          }
+          i = i + 1
+        }
+      } else {
+        // parse a regular word
+        start = i
+        do {
+          i = i + 1
+          c = i < len ? data.charCodeAt(i) : 0
+        } while (c > 32 && c < 128)
+        end = i
+      }
+
+      // a token cut to MAX_TOKEN_CHARS - 1 is longer than 1 too
+      if (end - start === 1) {
+        c = data.charCodeAt(start)
+        if (c === 123) {
           depth = depth + 1
-        } else if (token === "}") {
+        } else if (c === 125) {
           depth = depth - 1
         }
       }
-    } while (depth && p.pos >= 0)
+    } while (depth && i >= 0)
+
+    p.pos = i
+    com_token = ""
+    if (hasToken) {
+      com_token = data.substring(
+        start,
+        end - start > MAX_TOKEN_CHARS - 1 ? start + MAX_TOKEN_CHARS - 1 : end
+      )
+    }
     return depth === 0
   }
 
@@ -1770,60 +1885,88 @@
     COM_MatchToken(p, ")")
   }
 
+  // JS: the text is copied in pieces: a quoted string, or a run of
+  // characters that C copies one by one, is added as one substring
   function COM_Compress(data) {
-    var out = ""
+    var out = []
     var i = 0
     var len = data.length
     var c
+    var start
     var newline = false
     var whitespace = false
     while (i < len) {
-      c = data.charAt(i)
-      if (c === "/" && data.charAt(i + 1) === "/") {
-        while (i < len && data.charAt(i) !== "\n") {
-          i = i + 1
+      c = data.charCodeAt(i)
+      // skip double slash comments
+      if (c === 47 && data.charCodeAt(i + 1) === 47) {
+        i = data.indexOf("\n", i)
+        if (i < 0) {
+          i = len
         }
-      } else if (c === "/" && data.charAt(i + 1) === "*") {
-        while (i < len && (data.charAt(i) !== "*" || data.charAt(i + 1) !== "/")) {
+      } else if (c === 47 && data.charCodeAt(i + 1) === 42) {
+        // skip /* */ comments
+        while (
+          i < len &&
+          (data.charCodeAt(i) !== 42 || data.charCodeAt(i + 1) !== 47)
+        ) {
           i = i + 1
         }
         if (i < len) {
           i = i + 2
         }
-      } else if (c === "\n" || c === "\r") {
+      } else if (c === 10 || c === 13) {
+        // record when we hit a newline
         newline = true
         i = i + 1
-      } else if (c === " " || c === "\t") {
+      } else if (c === 32 || c === 9) {
+        // record when we hit whitespace
         whitespace = true
         i = i + 1
       } else {
+        // an actual token
+        // if we have a pending newline, emit it (and it counts as whitespace)
         if (newline) {
-          out = out + "\n"
+          out.push("\n")
           newline = false
           whitespace = false
         }
         if (whitespace) {
-          out = out + " "
+          out.push(" ")
           whitespace = false
         }
-        if (c === '"') {
-          out = out + c
-          i = i + 1
-          while (i < len && data.charAt(i) !== '"') {
-            out = out + data.charAt(i)
+
+        start = i
+        i = i + 1
+        if (c === 34) {
+          // copy quoted strings unmolested
+          while (i < len && data.charCodeAt(i) !== 34) {
             i = i + 1
           }
           if (i < len) {
-            out = out + '"'
             i = i + 1
           }
         } else {
-          out = out + c
-          i = i + 1
+          // JS: and the characters after it up to the next one that C
+          // tests for (a '/' may start a comment)
+          while (i < len) {
+            c = data.charCodeAt(i)
+            if (
+              c === 47 ||
+              c === 10 ||
+              c === 13 ||
+              c === 32 ||
+              c === 9 ||
+              c === 34
+            ) {
+              break
+            }
+            i = i + 1
+          }
         }
+        out.push(data.substring(start, i))
       }
     }
-    return out
+    return out.join("")
   }
 
   /*
@@ -3938,25 +4081,77 @@
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
   ]
 
+  // The first level of a decode table looks at this many bits at most
+  var INFLATE_ROOT_BITS = 10
+
+  // The entries of the literal/length and distance tables hold what their
+  // symbol stands for, payload[symbol] = (value << 8) | (op << 4), so that
+  // decoding it needs no other table. Literal/length: op 0 is a literal
+  // (value), 1 to 6 a length (value is the base, op - 1 the extra bits), 7 a
+  // symbol that stands for no length, 8 the end of the block. Distance: op 0
+  // to 13 are the extra bits (value is the base), 15 a symbol that stands
+  // for no distance.
+  var INFLATE_OP_INVALID_LENGTH = 7
+  var INFLATE_OP_END = 8
+  var INFLATE_OP_INVALID_DIST = 15
+  var inflate_litPayload = new Int32Array(320)
+  var inflate_distPayload = new Int32Array(32)
+
   var inflate_fixedLit = null
   var inflate_fixedDist = null
 
-  // A decode table maps the next maxBits input bits (LSB first) to
-  // (symbol << 4) | codeLength. Missing codes are stored as 0.
-  function Inflate_BuildTable(lengths, offset, count) {
+  // The tables of a dynamic block are made in these arrays, which every block
+  // reuses: room for the first level and a second level of 1 << (15 -
+  // INFLATE_ROOT_BITS) entries for each code longer than the first level (288
+  // literal/length codes, 32 distance codes; code length codes have 7 bits
+  // at most)
+  var inflate_litArray = new Int32Array(
+    (1 << INFLATE_ROOT_BITS) + 288 * (1 << (15 - INFLATE_ROOT_BITS))
+  )
+  var inflate_distArray = new Int32Array(
+    (1 << INFLATE_ROOT_BITS) + 32 * (1 << (15 - INFLATE_ROOT_BITS))
+  )
+  var inflate_clenArray = new Int32Array(1 << 7)
+
+  // Made once instead of for every table or block
+  var inflate_blCount = new Int32Array(16)
+  var inflate_nextCode = new Int32Array(16)
+  var inflate_clen = new Uint8Array(19)
+  var inflate_lengths = new Uint8Array(288 + 32)
+
+  // A decode table gives, for the next maxBits input bits (LSB first), the
+  // entry (symbol << 4) | codeLength of the code they start with, or
+  // payload[symbol] | codeLength when there is a payload; a missing code is
+  // 0. It is made in table, in two levels: the first one is indexed by the
+  // next rootBits bits; an entry of it whose length is 0 but which is not 0
+  // is (offset << 4), where offset is the start in the same array of a second
+  // level, indexed by the maxBits - rootBits bits after those. Every bit
+  // pattern gives the entry that one table of 1 << maxBits entries would give
+  // (where a later code overwrites the entries of an earlier one with the
+  // same bits, as happens in a damaged stream), but making it writes far
+  // fewer entries.
+  function Inflate_BuildTable(lengths, offset, count, table, payload) {
     var maxBits = 0
-    var blCount = new Int32Array(16)
-    var nextCode = new Int32Array(16)
+    var blCount = inflate_blCount
+    var nextCode = inflate_nextCode
     var i
     var len
     var code
     var rev
     var j
-    var size
-    var table
+    var rootBits
+    var rootSize
+    var subBits
+    var subSize
+    var used
+    var root
+    var sub
     var entry
     var step
 
+    for (i = 0; i < 16; i++) {
+      blCount[i] = 0
+    }
     for (i = 0; i < count; i++) {
       len = lengths[offset + i]
       blCount[len] = blCount[len] + 1
@@ -3974,8 +4169,14 @@
       nextCode[i] = code
     }
 
-    size = 1 << maxBits
-    table = new Int32Array(size)
+    rootBits = maxBits < INFLATE_ROOT_BITS ? maxBits : INFLATE_ROOT_BITS
+    rootSize = 1 << rootBits
+    subBits = maxBits - rootBits
+    subSize = 1 << subBits
+    used = rootSize
+    for (i = 0; i < rootSize; i++) {
+      table[i] = 0
+    }
     for (i = 0; i < count; i++) {
       len = lengths[offset + i]
       if (len === 0) {
@@ -3988,13 +4189,31 @@
       for (j = 0; j < len; j++) {
         rev = (rev << 1) | ((code >> j) & 1)
       }
-      entry = (i << 4) | len
-      step = 1 << len
-      for (j = rev; j < size; j = j + step) {
-        table[j] = entry
+      entry = payload !== null ? payload[i] | len : (i << 4) | len
+      if (len <= rootBits) {
+        step = 1 << len
+        for (j = rev; j < rootSize; j = j + step) {
+          table[j] = entry
+        }
+        continue
+      }
+      // a longer code: its entries are in the second level of the first
+      // rootBits bits, made the first time with what they gave until then
+      root = rev & (rootSize - 1)
+      if ((table[root] & 15) !== 0 || table[root] === 0) {
+        for (j = 0; j < subSize; j++) {
+          table[used + j] = table[root]
+        }
+        table[root] = used << 4
+        used = used + subSize
+      }
+      sub = table[root] >> 4
+      step = 1 << (len - rootBits)
+      for (j = rev >> rootBits; j < subSize; j = j + step) {
+        table[sub + j] = entry
       }
     }
-    return { table: table, bits: maxBits }
+    return { table: table, bits: maxBits, rootBits: rootBits }
   }
 
   function Inflate_BuildFixed() {
@@ -4015,12 +4234,353 @@
     for (i = 288; i < 320; i++) {
       lengths[i] = 5
     }
-    inflate_fixedLit = Inflate_BuildTable(lengths, 0, 288)
-    inflate_fixedDist = Inflate_BuildTable(lengths, 288, 30)
+    for (i = 0; i < 320; i++) {
+      if (i < 256) {
+        inflate_litPayload[i] = i << 8
+      } else if (i === 256) {
+        inflate_litPayload[i] = INFLATE_OP_END << 4
+      } else if (i - 257 < 29) {
+        inflate_litPayload[i] =
+          (INFLATE_LENGTH_BASE[i - 257] << 8) |
+          ((INFLATE_LENGTH_EXTRA[i - 257] + 1) << 4)
+      } else {
+        inflate_litPayload[i] = INFLATE_OP_INVALID_LENGTH << 4
+      }
+    }
+    for (i = 0; i < 32; i++) {
+      if (i < 30) {
+        inflate_distPayload[i] =
+          (INFLATE_DIST_BASE[i] << 8) | (INFLATE_DIST_EXTRA[i] << 4)
+      } else {
+        inflate_distPayload[i] = INFLATE_OP_INVALID_DIST << 4
+      }
+    }
+    inflate_fixedLit = Inflate_BuildTable(
+      lengths,
+      0,
+      288,
+      new Int32Array(1 << 9),
+      inflate_litPayload
+    )
+    inflate_fixedDist = Inflate_BuildTable(
+      lengths,
+      288,
+      30,
+      new Int32Array(1 << 5),
+      inflate_distPayload
+    )
+  }
+
+  // The state of the bit reader of Inflate_Raw, which Inflate_Codes and
+  // Inflate_SlowSymbol continue from: the next byte to read, the bits read
+  // ahead (LSB first, bitCnt of them) and the next byte of the output. Past
+  // the end of the input the bytes read as zeros, so that the last code can
+  // be looked up, and using any of those zero bits means that the input is
+  // truncated. How many bytes are read ahead changes nothing: the checks
+  // only count the bits that were used. bitBuf never holds more than 22
+  // bits, so that it stays a small integer for the JavaScript engine.
+  var inflate_pos = 0
+  var inflate_bitBuf = 0
+  var inflate_bitCnt = 0
+  var inflate_outPos = 0
+
+  // Decodes one symbol of a compressed block, with every check, near the end
+  // of the input. Returns true at the end of the block.
+  function Inflate_SlowSymbol(src, srcEnd, out, litTable, distTable) {
+    var pos = inflate_pos
+    var bitBuf = inflate_bitBuf
+    var bitCnt = inflate_bitCnt
+    var outPos = inflate_outPos
+    var outLen = out.length
+    var tbl = litTable.table
+    var entry
+    var len
+    var op
+    var count
+    var dist
+    var from
+    var i
+
+    // decode(litTable)
+    while (bitCnt < litTable.bits) {
+      if (pos < srcEnd) {
+        bitBuf = bitBuf | (src[pos] << bitCnt)
+      }
+      pos = pos + 1
+      bitCnt = bitCnt + 8
+    }
+    entry = tbl[bitBuf & ((1 << litTable.rootBits) - 1)]
+    if ((entry & 15) === 0 && entry !== 0) {
+      entry =
+        tbl[
+          (entry >> 4) +
+            ((bitBuf >>> litTable.rootBits) &
+              ((1 << (litTable.bits - litTable.rootBits)) - 1))
+        ]
+    }
+    len = entry & 15
+    if (len === 0) {
+      throw new Error("inflate: invalid literal/length code")
+    }
+    bitBuf = bitBuf >>> len
+    bitCnt = bitCnt - len
+    if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+      throw new Error("inflate: out of input")
+    }
+    op = (entry >> 4) & 15
+    if (op === 0) {
+      if (outPos < outLen) {
+        out[outPos] = entry >> 8
+      }
+      inflate_pos = pos
+      inflate_bitBuf = bitBuf
+      inflate_bitCnt = bitCnt
+      inflate_outPos = outPos + 1
+      return false
+    }
+    if (op === INFLATE_OP_END) {
+      inflate_pos = pos
+      inflate_bitBuf = bitBuf
+      inflate_bitCnt = bitCnt
+      inflate_outPos = outPos
+      return true
+    }
+    if (op === INFLATE_OP_INVALID_LENGTH) {
+      throw new Error("inflate: invalid length symbol")
+    }
+    // len = INFLATE_LENGTH_BASE[lit] + getBits(INFLATE_LENGTH_EXTRA[lit])
+    count = op - 1
+    while (bitCnt < count) {
+      if (pos < srcEnd) {
+        bitBuf = bitBuf | (src[pos] << bitCnt)
+      }
+      pos = pos + 1
+      bitCnt = bitCnt + 8
+    }
+    len = (entry >> 8) + (bitBuf & ((1 << count) - 1))
+    bitBuf = bitBuf >>> count
+    bitCnt = bitCnt - count
+    if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+      throw new Error("inflate: out of input")
+    }
+    // sym = decode(distTable)
+    tbl = distTable.table
+    while (bitCnt < distTable.bits) {
+      if (pos < srcEnd) {
+        bitBuf = bitBuf | (src[pos] << bitCnt)
+      }
+      pos = pos + 1
+      bitCnt = bitCnt + 8
+    }
+    entry = tbl[bitBuf & ((1 << distTable.rootBits) - 1)]
+    if ((entry & 15) === 0 && entry !== 0) {
+      entry =
+        tbl[
+          (entry >> 4) +
+            ((bitBuf >>> distTable.rootBits) &
+              ((1 << (distTable.bits - distTable.rootBits)) - 1))
+        ]
+    }
+    if ((entry & 15) === 0) {
+      throw new Error("inflate: invalid code")
+    }
+    bitBuf = bitBuf >>> (entry & 15)
+    bitCnt = bitCnt - (entry & 15)
+    if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+      throw new Error("inflate: out of input")
+    }
+    count = (entry >> 4) & 15
+    if (count === INFLATE_OP_INVALID_DIST) {
+      throw new Error("inflate: invalid distance symbol")
+    }
+    // dist = INFLATE_DIST_BASE[sym] + getBits(INFLATE_DIST_EXTRA[sym])
+    while (bitCnt < count) {
+      if (pos < srcEnd) {
+        bitBuf = bitBuf | (src[pos] << bitCnt)
+      }
+      pos = pos + 1
+      bitCnt = bitCnt + 8
+    }
+    dist = (entry >> 8) + (bitBuf & ((1 << count) - 1))
+    bitBuf = bitBuf >>> count
+    bitCnt = bitCnt - count
+    if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+      throw new Error("inflate: out of input")
+    }
+    from = outPos - dist
+    if (from < 0) {
+      throw new Error("inflate: distance too far back")
+    }
+    if (outPos + len > outLen) {
+      len = outLen - outPos
+    }
+    for (i = 0; i < len; i++) {
+      out[outPos] = out[from]
+      outPos = outPos + 1
+      from = from + 1
+    }
+    inflate_pos = pos
+    inflate_bitBuf = bitBuf
+    inflate_bitCnt = bitCnt
+    inflate_outPos = outPos
+    return false
+  }
+
+  // Decodes a compressed block, until its end. Away from the end of the
+  // input, where a symbol can not read past it, the checks for that are left
+  // out; near it, Inflate_SlowSymbol decodes each symbol. These are two
+  // small functions, apart from Inflate_Raw, so that the JavaScript engine
+  // compiles the loop of the symbols early and fast.
+  function Inflate_Codes(src, srcEnd, out, litTable, distTable) {
+    var pos = inflate_pos
+    var bitBuf = inflate_bitBuf
+    var bitCnt = inflate_bitCnt
+    var outPos = inflate_outPos
+    var outLen = out.length
+    var fastSrcEnd = srcEnd - 8
+    var tbl = litTable.table
+    var rootBits = litTable.rootBits
+    var rootMask = (1 << rootBits) - 1
+    var subMask = (1 << (litTable.bits - rootBits)) - 1
+    var dtbl = distTable.table
+    var drootBits = distTable.rootBits
+    var drootMask = (1 << drootBits) - 1
+    var dsubMask = (1 << (distTable.bits - drootBits)) - 1
+    var entry
+    var len
+    var op
+    var count
+    var dist
+    var from
+    var end
+
+    while (true) {
+      while (pos < fastSrcEnd) {
+        // decode(litTable)
+        if (bitCnt < 15) {
+          bitBuf = bitBuf | (src[pos] << bitCnt)
+          pos = pos + 1
+          bitCnt = bitCnt + 8
+          if (bitCnt < 15) {
+            bitBuf = bitBuf | (src[pos] << bitCnt)
+            pos = pos + 1
+            bitCnt = bitCnt + 8
+          }
+        }
+        entry = tbl[bitBuf & rootMask]
+        len = entry & 15
+        if (len === 0) {
+          if (entry !== 0) {
+            entry = tbl[(entry >> 4) + ((bitBuf >>> rootBits) & subMask)]
+            len = entry & 15
+          }
+          if (len === 0) {
+            throw new Error("inflate: invalid literal/length code")
+          }
+        }
+        bitBuf = bitBuf >>> len
+        bitCnt = bitCnt - len
+        op = (entry >> 4) & 15
+        if (op === 0) {
+          if (outPos < outLen) {
+            out[outPos] = entry >> 8
+          }
+          outPos = outPos + 1
+          continue
+        }
+        if (op === INFLATE_OP_END) {
+          inflate_pos = pos
+          inflate_bitBuf = bitBuf
+          inflate_bitCnt = bitCnt
+          inflate_outPos = outPos
+          return
+        }
+        if (op === INFLATE_OP_INVALID_LENGTH) {
+          throw new Error("inflate: invalid length symbol")
+        }
+        // len = INFLATE_LENGTH_BASE[lit] + getBits(INFLATE_LENGTH_EXTRA[lit])
+        count = op - 1
+        if (bitCnt < count) {
+          bitBuf = bitBuf | (src[pos] << bitCnt)
+          pos = pos + 1
+          bitCnt = bitCnt + 8
+        }
+        len = (entry >> 8) + (bitBuf & ((1 << count) - 1))
+        bitBuf = bitBuf >>> count
+        bitCnt = bitCnt - count
+        // sym = decode(distTable)
+        if (bitCnt < 15) {
+          bitBuf = bitBuf | (src[pos] << bitCnt)
+          pos = pos + 1
+          bitCnt = bitCnt + 8
+          if (bitCnt < 15) {
+            bitBuf = bitBuf | (src[pos] << bitCnt)
+            pos = pos + 1
+            bitCnt = bitCnt + 8
+          }
+        }
+        entry = dtbl[bitBuf & drootMask]
+        if ((entry & 15) === 0 && entry !== 0) {
+          entry = dtbl[(entry >> 4) + ((bitBuf >>> drootBits) & dsubMask)]
+        }
+        if ((entry & 15) === 0) {
+          throw new Error("inflate: invalid code")
+        }
+        bitBuf = bitBuf >>> (entry & 15)
+        bitCnt = bitCnt - (entry & 15)
+        count = (entry >> 4) & 15
+        if (count === INFLATE_OP_INVALID_DIST) {
+          throw new Error("inflate: invalid distance symbol")
+        }
+        // dist = INFLATE_DIST_BASE[sym] + getBits(INFLATE_DIST_EXTRA[sym])
+        if (bitCnt < count) {
+          bitBuf = bitBuf | (src[pos] << bitCnt)
+          pos = pos + 1
+          bitCnt = bitCnt + 8
+          if (bitCnt < count) {
+            bitBuf = bitBuf | (src[pos] << bitCnt)
+            pos = pos + 1
+            bitCnt = bitCnt + 8
+          }
+        }
+        dist = (entry >> 8) + (bitBuf & ((1 << count) - 1))
+        bitBuf = bitBuf >>> count
+        bitCnt = bitCnt - count
+        from = outPos - dist
+        if (from < 0) {
+          throw new Error("inflate: distance too far back")
+        }
+        if (outPos + len > outLen) {
+          len = outLen - outPos
+        }
+        end = outPos + len
+        while (outPos < end) {
+          out[outPos] = out[from]
+          outPos = outPos + 1
+          from = from + 1
+        }
+      }
+
+      // near the ends
+      inflate_pos = pos
+      inflate_bitBuf = bitBuf
+      inflate_bitCnt = bitCnt
+      inflate_outPos = outPos
+      if (Inflate_SlowSymbol(src, srcEnd, out, litTable, distTable)) {
+        return
+      }
+      pos = inflate_pos
+      bitBuf = inflate_bitBuf
+      bitCnt = inflate_bitCnt
+      outPos = inflate_outPos
+    }
   }
 
   // Decompresses src[srcPos..srcEnd) into out (whose length is the expected
   // uncompressed size). Returns the number of bytes written.
+  // The bits are read where they are used, without closures (getBits, need,
+  // decode, checkInput), which kept the state of the bit reader out of
+  // registers.
   function Inflate_Raw(src, srcPos, srcEnd, out) {
     var pos = srcPos
     var bitBuf = 0
@@ -4033,8 +4593,6 @@
     var nlen
     var litTable
     var distTable
-    var lit
-    var dist
     var entry
     var sym
     var hlit
@@ -4047,66 +4605,34 @@
     var n
     var prev
     var repeat
+    var count
     var tbl
     var bits
-    var mask
-    var from
 
     if (inflate_fixedLit === null) {
       Inflate_BuildFixed()
     }
 
-    function need(count) {
-      while (bitCnt < count) {
+    do {
+      // final = getBits(1), type = getBits(2)
+      while (bitCnt < 3) {
         if (pos < srcEnd) {
           bitBuf = bitBuf | (src[pos] << bitCnt)
         }
         pos = pos + 1
         bitCnt = bitCnt + 8
       }
-    }
-
-    // need() reads zero bytes past the end, so that the last code can be
-    // looked up; using any of those zero bits means the input is truncated
-    function checkInput() {
+      final = bitBuf & 1
+      type = (bitBuf >>> 1) & 3
+      bitBuf = bitBuf >>> 3
+      bitCnt = bitCnt - 3
       if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
         throw new Error("inflate: out of input")
       }
-    }
-
-    function getBits(count) {
-      var v
-      need(count)
-      v = bitBuf & ((1 << count) - 1)
-      bitBuf = bitBuf >>> count
-      bitCnt = bitCnt - count
-      checkInput()
-      return v
-    }
-
-    // eslint-disable-next-line no-shadow
-    function decode(t) {
-      var e
-      var l
-      need(t.bits)
-      e = t.table[bitBuf & ((1 << t.bits) - 1)]
-      l = e & 15
-      if (l === 0) {
-        throw new Error("inflate: invalid code")
-      }
-      bitBuf = bitBuf >>> l
-      bitCnt = bitCnt - l
-      checkInput()
-      return e >> 4
-    }
-
-    do {
-      final = getBits(1)
-      type = getBits(2)
 
       if (type === 0) {
         // stored block: skip to byte boundary, giving back the whole bytes
-        // that need() and the literal loop read ahead
+        // that were read ahead
         pos = pos - (bitCnt >> 3)
         bitBuf = 0
         bitCnt = 0
@@ -4135,18 +4661,70 @@
         litTable = inflate_fixedLit
         distTable = inflate_fixedDist
       } else if (type === 2) {
-        hlit = getBits(5) + 257
-        hdist = getBits(5) + 1
-        hclen = getBits(4) + 4
-        clen = new Uint8Array(19)
-        for (i = 0; i < hclen; i++) {
-          clen[INFLATE_CLEN_ORDER[i]] = getBits(3)
+        // hlit = getBits(5) + 257, hdist = getBits(5) + 1,
+        // hclen = getBits(4) + 4
+        while (bitCnt < 14) {
+          if (pos < srcEnd) {
+            bitBuf = bitBuf | (src[pos] << bitCnt)
+          }
+          pos = pos + 1
+          bitCnt = bitCnt + 8
         }
-        clenTable = Inflate_BuildTable(clen, 0, 19)
-        lengths = new Uint8Array(hlit + hdist)
+        hlit = (bitBuf & 31) + 257
+        hdist = ((bitBuf >>> 5) & 31) + 1
+        hclen = ((bitBuf >>> 10) & 15) + 4
+        bitBuf = bitBuf >>> 14
+        bitCnt = bitCnt - 14
+        if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+          throw new Error("inflate: out of input")
+        }
+        clen = inflate_clen
+        for (i = 0; i < 19; i++) {
+          clen[i] = 0
+        }
+        for (i = 0; i < hclen; i++) {
+          // clen[INFLATE_CLEN_ORDER[i]] = getBits(3)
+          while (bitCnt < 3) {
+            if (pos < srcEnd) {
+              bitBuf = bitBuf | (src[pos] << bitCnt)
+            }
+            pos = pos + 1
+            bitCnt = bitCnt + 8
+          }
+          clen[INFLATE_CLEN_ORDER[i]] = bitBuf & 7
+          bitBuf = bitBuf >>> 3
+          bitCnt = bitCnt - 3
+          if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+            throw new Error("inflate: out of input")
+          }
+        }
+        clenTable = Inflate_BuildTable(clen, 0, 19, inflate_clenArray, null)
+        tbl = clenTable.table
+        bits = clenTable.bits
+        // every length of the block is written before it is used
+        lengths = inflate_lengths
         n = 0
         while (n < hlit + hdist) {
-          sym = decode(clenTable)
+          // sym = decode(clenTable): the code lengths have 7 bits at most,
+          // so their table has one level
+          while (bitCnt < bits) {
+            if (pos < srcEnd) {
+              bitBuf = bitBuf | (src[pos] << bitCnt)
+            }
+            pos = pos + 1
+            bitCnt = bitCnt + 8
+          }
+          entry = tbl[bitBuf & ((1 << bits) - 1)]
+          len = entry & 15
+          if (len === 0) {
+            throw new Error("inflate: invalid code")
+          }
+          bitBuf = bitBuf >>> len
+          bitCnt = bitCnt - len
+          if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+            throw new Error("inflate: out of input")
+          }
+          sym = entry >> 4
           if (sym < 16) {
             lengths[n] = sym
             n = n + 1
@@ -4157,11 +4735,28 @@
                 throw new Error("inflate: repeat with no previous length")
               }
               prev = lengths[n - 1]
-              repeat = 3 + getBits(2)
+              count = 2
+              repeat = 3
             } else if (sym === 17) {
-              repeat = 3 + getBits(3)
+              count = 3
+              repeat = 3
             } else {
-              repeat = 11 + getBits(7)
+              count = 7
+              repeat = 11
+            }
+            // repeat = repeat + getBits(count)
+            while (bitCnt < count) {
+              if (pos < srcEnd) {
+                bitBuf = bitBuf | (src[pos] << bitCnt)
+              }
+              pos = pos + 1
+              bitCnt = bitCnt + 8
+            }
+            repeat = repeat + (bitBuf & ((1 << count) - 1))
+            bitBuf = bitBuf >>> count
+            bitCnt = bitCnt - count
+            if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
+              throw new Error("inflate: out of input")
             }
             while (repeat > 0 && n < hlit + hdist) {
               lengths[n] = prev
@@ -4170,68 +4765,34 @@
             }
           }
         }
-        litTable = Inflate_BuildTable(lengths, 0, hlit)
-        distTable = Inflate_BuildTable(lengths, hlit, hdist)
+        litTable = Inflate_BuildTable(
+          lengths,
+          0,
+          hlit,
+          inflate_litArray,
+          inflate_litPayload
+        )
+        distTable = Inflate_BuildTable(
+          lengths,
+          hlit,
+          hdist,
+          inflate_distArray,
+          inflate_distPayload
+        )
       } else {
         throw new Error("inflate: invalid block type")
       }
 
-      // decode the compressed block (inlined decode for speed)
-      tbl = litTable.table
-      bits = litTable.bits
-      mask = (1 << bits) - 1
-      while (true) {
-        while (bitCnt < bits) {
-          if (pos < srcEnd) {
-            bitBuf = bitBuf | (src[pos] << bitCnt)
-          }
-          pos = pos + 1
-          bitCnt = bitCnt + 8
-        }
-        entry = tbl[bitBuf & mask]
-        len = entry & 15
-        if (len === 0) {
-          throw new Error("inflate: invalid literal/length code")
-        }
-        bitBuf = bitBuf >>> len
-        bitCnt = bitCnt - len
-        if (pos > srcEnd && bitCnt < (pos - srcEnd) * 8) {
-          throw new Error("inflate: out of input")
-        }
-        lit = entry >> 4
-        if (lit < 256) {
-          if (outPos < outLen) {
-            out[outPos] = lit
-          }
-          outPos = outPos + 1
-          continue
-        }
-        if (lit === 256) {
-          break
-        }
-        lit = lit - 257
-        if (lit >= 29) {
-          throw new Error("inflate: invalid length symbol")
-        }
-        len = INFLATE_LENGTH_BASE[lit] + getBits(INFLATE_LENGTH_EXTRA[lit])
-        sym = decode(distTable)
-        if (sym >= 30) {
-          throw new Error("inflate: invalid distance symbol")
-        }
-        dist = INFLATE_DIST_BASE[sym] + getBits(INFLATE_DIST_EXTRA[sym])
-        from = outPos - dist
-        if (from < 0) {
-          throw new Error("inflate: distance too far back")
-        }
-        if (outPos + len > outLen) {
-          len = outLen - outPos
-        }
-        for (i = 0; i < len; i++) {
-          out[outPos] = out[from]
-          outPos = outPos + 1
-          from = from + 1
-        }
-      }
+      // decode the compressed block
+      inflate_pos = pos
+      inflate_bitBuf = bitBuf
+      inflate_bitCnt = bitCnt
+      inflate_outPos = outPos
+      Inflate_Codes(src, srcEnd, out, litTable, distTable)
+      pos = inflate_pos
+      bitBuf = inflate_bitBuf
+      bitCnt = inflate_bitCnt
+      outPos = inflate_outPos
     } while (!final && outPos < outLen)
 
     return outPos
@@ -6399,6 +6960,68 @@
     )
   }
 
+  // JS: a file of a pk3 inflated ahead of its reading (FS_PrefetchFile)
+  var fs_prefetchEntry = null
+  var fs_prefetchData = null
+
+  // JS only: inflates a file of a pk3 now, so that its next FS_ReadFile does
+  // not have to: a loading in steps (SV_SpawnServer) inflates a large file in
+  // a step of its own, before the step that reads it. Nothing else is done:
+  // FS_ReadFile still finds, references, counts and prints the file, as
+  // before, and it reports a broken file, which is not read ahead.
+  function FS_PrefetchFile(qpath) {
+    var found
+    var entry
+    var data
+    var lo
+    var start
+    var out
+    var n
+
+    FS_ClearPrefetch()
+    if (!fs_searchpaths.length || !qpath) {
+      return
+    }
+    found = FS_FindFile(qpath)
+    if (!found || !found.entry || found.entry.method !== 8) {
+      return
+    }
+    entry = found.entry
+    // the last map read is kept already (see fs_lastMapEntry)
+    if (entry === fs_lastMapEntry) {
+      return
+    }
+    data = entry.pack.data
+    lo = entry.localOffset
+    if (FS_ReadLE32(data, lo) !== 0x04034b50) {
+      return
+    }
+    start = lo + 30 + FS_ReadLE16(data, lo + 26) + FS_ReadLE16(data, lo + 28)
+    out = new Uint8Array(entry.size)
+    try {
+      n = Inflate_Raw(data, start, start + entry.csize, out)
+    } catch (err) {
+      n = -1
+    }
+    if (n === entry.size) {
+      fs_prefetchEntry = entry
+      fs_prefetchData = out
+    }
+  }
+
+  // JS: forgets the file of FS_PrefetchFile
+  function FS_ClearPrefetch() {
+    fs_prefetchEntry = null
+    fs_prefetchData = null
+  }
+
+  // JS: the last map (.bsp) read from a pk3, as it was inflated. When a map
+  // loads, the server (CM_LoadMap) and then the renderer (RE_LoadWorldMap)
+  // read it, and vid_restart reads it again: it is inflated once, and every
+  // read gets its own copy of the bytes.
+  var fs_lastMapEntry = null
+  var fs_lastMapData = null
+
   // Returns the file contents as a Uint8Array or null if not found
   function FS_ReadFile(qpath) {
     var found
@@ -6419,7 +7042,23 @@
     fs_loadCount = fs_loadCount + 1
     if (found.entry) {
       found.pack.referenced = 1
-      data = FS_ReadZipEntry(found.entry)
+      if (found.entry === fs_lastMapEntry) {
+        data = new Uint8Array(fs_lastMapData.length)
+        data.set(fs_lastMapData)
+      } else {
+        // JS: or inflated by FS_PrefetchFile
+        if (found.entry === fs_prefetchEntry) {
+          data = fs_prefetchData
+          FS_ClearPrefetch()
+        } else {
+          data = FS_ReadZipEntry(found.entry)
+        }
+        if (COM_CompareExtension(found.entry.name, ".bsp")) {
+          fs_lastMapEntry = found.entry
+          fs_lastMapData = new Uint8Array(data.length)
+          fs_lastMapData.set(data)
+        }
+      }
     } else {
       data = found.data
     }
@@ -6428,6 +7067,40 @@
       Com_Printf("FS_ReadFile: " + qpath + " (" + data.length + " bytes)\n")
     }
     return data
+  }
+
+  // JS only: FS_FOpenFileRead and FS_FCloseFile of a file that is not read
+  // (SV_TouchFile): what FS_ReadFile and FS_HandleForFile do, but the data of
+  // the file is not inflated, as C does not read a file it only opens (the
+  // two QVM files of SV_TouchFile were inflated on every map load)
+  function FS_TouchFile(qpath) {
+    var found
+    var length
+
+    if (!qpath || !qpath.length) {
+      Com_Error(ERR_FATAL, "FS_ReadFile with empty name")
+    }
+
+    found = FS_FindFile(qpath)
+    if (!found) {
+      if (fs_debug && fs_debug.integer) {
+        Com_Printf("Can't find " + qpath + "\n")
+      }
+      return
+    }
+
+    fs_loadCount = fs_loadCount + 1
+    if (found.entry) {
+      found.pack.referenced = 1
+      length = found.entry.size
+    } else {
+      length = found.data.length
+    }
+    fs_readCount = fs_readCount + length
+    if (fs_debug && fs_debug.integer) {
+      Com_Printf("FS_ReadFile: " + qpath + " (" + length + " bytes)\n")
+    }
+    FS_HandleForFile()
   }
 
   function FS_ReadFileText(qpath) {
@@ -7058,6 +7731,9 @@
   function FS_Shutdown(_closemfp) {
     FS_CloseAllHandles()
     fs_searchpaths = []
+    fs_lastMapEntry = null
+    fs_lastMapData = null
+    FS_ClearPrefetch()
     Cmd_RemoveCommand("path")
     Cmd_RemoveCommand("dir")
     Cmd_RemoveCommand("fdir")
@@ -7428,11 +8104,39 @@
   var com_lastErrorTime = 0
   var com_errorCount = 0
 
+  // JS: the CL_FlushMemory of an error that does not end the game (ERR_DROP,
+  // ERR_DISCONNECT...) starts the renderer and the UI after the error has
+  // ended the frame, in steps (Com_Frame, Com_ErrorStartHunkUsers), instead
+  // of in one frame of about 70 ms. Nothing else runs before them, and they
+  // run while the error is handled (com_errorEntered), as in C. Nothing is
+  // drawn meanwhile: the browser shows the last picture, as in that frame
+  var com_errorStartHunkUsers = false
+
+  // JS: a step of the CL_FlushMemory of Com_Error (see com_errorStartHunkUsers)
+  function Com_ErrorStartHunkUsers() {
+    com_errorEntered = true
+    // the renderer first, the sound and the UI in the next step
+    CL_StartHunkUsers(true)
+    com_errorEntered = false
+    com_suspended = Com_ErrorStartHunkUsersStep
+  }
+
+  // JS: the second step of the CL_FlushMemory of Com_Error
+  function Com_ErrorStartHunkUsersStep() {
+    com_errorEntered = true
+    CL_StartHunkUsers(false)
+    com_errorEntered = false
+  }
+
   // Both client and server can use this, and it will
   // do the apropriate things.
   function Com_Error(code, msg) {
     var currentTime
     var restartClient
+
+    // JS: an error ends the start in parts (see Com_RunPart): nothing more of
+    // it runs, and what follows runs at once, as in C
+    com_initParts = null
 
     if (com_errorEntered) {
       Sys_Error("recursive error after: " + com_errorMessage)
@@ -7494,7 +8198,10 @@
         CL_Init()
       }
       CL_Disconnect(true)
-      CL_FlushMemory()
+      // JS: CL_FlushMemory, with the renderer and the UI started in steps
+      // once the error has ended this frame (see com_errorStartHunkUsers)
+      CL_ClearMemory(false)
+      com_errorStartHunkUsers = true
       VM_Forced_Unload_Done()
       com_errorEntered = false
       throw new Q3Error(code, msg)
@@ -8317,12 +9024,68 @@
 
     CL_StartHunkUsers(false)
 
+    // JS: the rest runs after the parts of CL_StartHunkUsers (see Com_RunPart)
+    Com_RunPart(Com_InitEnd)
+  }
+
+  // JS: the end of Com_Init
+  function Com_InitEnd() {
     // make sure single player is off by default
     Cvar_Set("ui_singlePlayerActive", "0")
 
     com_fullyInitialized = true
 
     Com_Printf("--- Common Initialization Complete ---\n")
+  }
+
+  // JS: the start of the game in parts. C runs Com_Init in one go before its
+  // first frame; here a frame that long would stop the page. main sets
+  // com_initParts and runs Com_Init, and the functions that take long, called
+  // from it, give their parts to Com_RunPart, with what their callers do after
+  // them: each part goes after the part that runs now and after the parts
+  // that this one gave before, so they run in the order of C. The next frames
+  // run them (Com_RunInitParts, from Sys_LoopFrame), and nothing else runs
+  // until they are all done; then the first Com_Frame. A part given with
+  // alone true takes long by itself (tens of ms): it starts a frame. At any
+  // other time (com_initParts is null) Com_RunPart runs the part at once, as
+  // C.
+  var com_initParts = null // the parts left, each one { part, alone }
+  var com_initPartsNext = 0 // where Com_RunPart puts the next part
+
+  function Com_RunPart(part, alone) {
+    if (com_initParts === null) {
+      part()
+      return
+    }
+    com_initParts.splice(com_initPartsNext, 0, { part: part, alone: alone === true })
+    com_initPartsNext = com_initPartsNext + 1
+  }
+
+  // JS: runs the parts of the start for COM_SUSPENDED_MSEC, or until they are
+  // all done (com_initParts is null then), or until a part that runs alone
+  function Com_RunInitParts() {
+    var start = Sys_Milliseconds()
+    var part
+
+    try {
+      do {
+        part = com_initParts.shift().part
+        com_initPartsNext = 0
+        part()
+      } while (
+        com_initParts.length > 0 &&
+        !com_initParts[0].alone &&
+        Sys_Milliseconds() - start < COM_SUSPENDED_MSEC
+      )
+    } catch (e) {
+      // the start failed: nothing more runs
+      com_initParts = null
+      throw e
+    }
+
+    if (com_initParts.length === 0) {
+      com_initParts = null
+    }
   }
 
   function Sys_Init() {
@@ -8389,9 +9152,17 @@
   // stops its own work (Com_EventLoop, Cbuf_Execute, Com_Frame), and the next
   // frames run only com_suspended until the loading is done. The loading of
   // the cgame does it (CL_InitCGame), where C updates the screen for every
-  // part of the map it loads.
+  // part of the map it loads. The renderer and the UI start in steps too,
+  // before the cgame (CL_StartHunkUsersInSteps) and after an error
+  // (com_errorStartHunkUsers), so that no frame runs them all at once.
   var com_suspended = null
   var COM_SUSPENDED_MSEC = 10 // how long a frame runs the loading
+  // JS: set by a step that drew a screen the browser must show before the
+  // next step runs (see CL_DownloadsCompleteCGame)
+  var com_suspendedYield = false
+  // JS: true while Com_Frame runs the command buffer, which waits for a
+  // loading that a command leaves in com_suspended (SV_SpawnServer)
+  var com_frameCommands = false
 
   // JS: runs the loading that waits for the browser for COM_SUSPENDED_MSEC,
   // or until it is done; the browser then shows its last loading screen
@@ -8399,12 +9170,14 @@
     var start = Sys_Milliseconds()
     var resume
 
+    com_suspendedYield = false
     do {
       resume = com_suspended
       com_suspended = null
       resume()
     } while (
       com_suspended !== null &&
+      !com_suspendedYield &&
       Sys_Milliseconds() - start < COM_SUSPENDED_MSEC
     )
   }
@@ -8441,14 +9214,6 @@
     var minMsec
     var timeVal
     var bias
-    var timeBeforeServer = 0
-    var timeBeforeEvents = 0
-    var timeBeforeClient = 0
-    var timeAfter = 0
-    var all
-    var sv
-    var ev
-    var cl
 
     try {
       // JS: while a loading waits for the browser, it is all that runs (see
@@ -8457,6 +9222,10 @@
         Com_RunSuspended()
         return true
       }
+
+      // JS: a frame that a loading stopped and nobody resumed (see
+      // Com_ResumeFrame) is over
+      com_resumeStage = 0
 
       // write config file if anything changed
       Com_WriteConfiguration()
@@ -8523,9 +9292,62 @@
         return true
       }
 
-      Cbuf_Execute()
-      if (com_suspended !== null) {
+      Com_FrameRest(msec, 1)
+    } catch (e) {
+      // JS: an error ends a loading that waited for the browser, as the
+      // longjmp of C leaves its stack
+      com_suspended = null
+      com_frameCommands = false
+      com_resumeStage = 0
+      if (e instanceof Q3Error && !e.fatal) {
+        // an ERR_DROP was thrown
+        // JS: the next frames start the renderer and the UI that Com_Error
+        // stopped (see com_errorStartHunkUsers)
+        if (com_errorStartHunkUsers) {
+          com_errorStartHunkUsers = false
+          com_suspended = Com_ErrorStartHunkUsers
+        }
         return true
+      }
+      throw e
+    }
+    return true
+  }
+
+  // JS: the rest of a frame that a command stopped (see Com_FrameRest): its
+  // stage (1 after the first Cbuf_Execute, 2 after the second, 0 for none),
+  // its msec, and the times of com_speeds
+  var com_resumeStage = 0
+  var com_resumeMsec = 0
+  var com_timeBeforeServer = 0
+  var com_timeBeforeEvents = 0
+
+  // JS: the rest of Com_Frame, from its first Cbuf_Execute (stage 1) or from
+  // its second one (stage 2). A command run there may leave a loading in
+  // com_suspended that runs in the next frames of the browser and waits for
+  // them (SV_SpawnServer, see com_frameCommands): the frame stops at that
+  // point, and Com_ResumeFrame runs the rest of it when the loading is done,
+  // as C goes on with its frame after the command. Nothing else ran in
+  // between, so the rest of the frame runs as it would have run at once.
+  function Com_FrameRest(msec, stage) {
+    var timeBeforeClient = 0
+    var timeAfter = 0
+    var all
+    var sv
+    var ev
+    var cl
+
+    if (stage === 1) {
+      com_timeBeforeServer = 0
+      com_timeBeforeEvents = 0
+
+      com_frameCommands = true
+      Cbuf_Execute()
+      com_frameCommands = false
+      if (com_suspended !== null) {
+        com_resumeStage = 1
+        com_resumeMsec = msec
+        return
       }
 
       // mess with msec if needed
@@ -8535,7 +9357,7 @@
       // server side
       //
       if (com_speeds.integer) {
-        timeBeforeServer = Sys_Milliseconds()
+        com_timeBeforeServer = Sys_Milliseconds()
       }
 
       SV_Frame(msec)
@@ -8544,80 +9366,85 @@
       // client system
       //
       if (com_speeds.integer) {
-        timeBeforeEvents = Sys_Milliseconds()
+        com_timeBeforeEvents = Sys_Milliseconds()
       }
       Com_EventLoop()
       if (com_suspended !== null) {
-        return true
+        return
       }
+      com_frameCommands = true
       Cbuf_Execute()
+      com_frameCommands = false
       if (com_suspended !== null) {
-        return true
+        com_resumeStage = 2
+        com_resumeMsec = msec
+        return
       }
-
-      //
-      // client side
-      //
-      if (com_speeds.integer) {
-        timeBeforeClient = Sys_Milliseconds()
-      }
-
-      CL_Frame(msec)
-
-      if (com_speeds.integer) {
-        timeAfter = Sys_Milliseconds()
-        all = timeAfter - timeBeforeServer
-        sv = timeBeforeEvents - timeBeforeServer
-        ev = timeBeforeClient - timeBeforeEvents
-        cl = timeAfter - timeBeforeClient
-        sv = sv - time_game
-        cl = cl - (time_frontend + time_backend)
-        Com_Printf(
-          Q_sprintf(
-            "frame:%i all:%3i sv:%3i ev:%3i cl:%3i gm:%3i rf:%3i bk:%3i\n",
-            com_frameNumber,
-            all,
-            sv,
-            ev,
-            cl,
-            time_game,
-            time_frontend,
-            time_backend
-          )
-        )
-      }
-
-      //
-      // trace optimization tracking
-      //
-      if (com_showtrace.integer) {
-        Com_Printf(
-          Q_sprintf(
-            "%4i traces  (%ib %ip) %4i points\n",
-            c_traces,
-            c_brush_traces,
-            c_patch_traces,
-            c_pointcontents
-          )
-        )
-        c_traces = 0
-        c_brush_traces = 0
-        c_patch_traces = 0
-        c_pointcontents = 0
-      }
-
-      com_frameNumber = com_frameNumber + 1
-    } catch (e) {
-      // JS: an error ends a loading that waited for the browser, as the
-      // longjmp of C leaves its stack
-      com_suspended = null
-      if (e instanceof Q3Error && !e.fatal) {
-        // an ERR_DROP was thrown
-        return true
-      }
-      throw e
     }
-    return true
+
+    //
+    // client side
+    //
+    if (com_speeds.integer) {
+      timeBeforeClient = Sys_Milliseconds()
+    }
+
+    CL_Frame(msec)
+
+    if (com_speeds.integer) {
+      timeAfter = Sys_Milliseconds()
+      all = timeAfter - com_timeBeforeServer
+      sv = com_timeBeforeEvents - com_timeBeforeServer
+      ev = timeBeforeClient - com_timeBeforeEvents
+      cl = timeAfter - timeBeforeClient
+      sv = sv - time_game
+      cl = cl - (time_frontend + time_backend)
+      Com_Printf(
+        Q_sprintf(
+          "frame:%i all:%3i sv:%3i ev:%3i cl:%3i gm:%3i rf:%3i bk:%3i\n",
+          com_frameNumber,
+          all,
+          sv,
+          ev,
+          cl,
+          time_game,
+          time_frontend,
+          time_backend
+        )
+      )
+    }
+
+    //
+    // trace optimization tracking
+    //
+    if (com_showtrace.integer) {
+      Com_Printf(
+        Q_sprintf(
+          "%4i traces  (%ib %ip) %4i points\n",
+          c_traces,
+          c_brush_traces,
+          c_patch_traces,
+          c_pointcontents
+        )
+      )
+      c_traces = 0
+      c_brush_traces = 0
+      c_patch_traces = 0
+      c_pointcontents = 0
+    }
+
+    com_frameNumber = com_frameNumber + 1
+  }
+
+  // JS: runs the rest of the frame that a loading stopped (see Com_FrameRest),
+  // called by the loading when it is done
+  function Com_ResumeFrame() {
+    var stage = com_resumeStage
+
+    com_resumeStage = 0
+    if (stage) {
+      Com_FrameRest(com_resumeMsec, stage)
+    }
   }
 
   function Com_Shutdown() {
@@ -9065,14 +9892,17 @@
     return (x << s) | (x >>> (32 - s))
   }
 
+  // eslint-disable-next-line no-unused-vars
   function mdfour_ROUND1(a, b, c, d, X, k, s) {
     return mdfour_lshift((a + mdfour_F(b, c, d) + X[k]) | 0, s)
   }
 
+  // eslint-disable-next-line no-unused-vars
   function mdfour_ROUND2(a, b, c, d, X, k, s) {
     return mdfour_lshift((a + mdfour_G(b, c, d) + X[k] + 0x5a827999) | 0, s)
   }
 
+  // eslint-disable-next-line no-unused-vars
   function mdfour_ROUND3(a, b, c, d, X, k, s) {
     return mdfour_lshift((a + mdfour_H(b, c, d) + X[k] + 0x6ed9eba1) | 0, s)
   }
@@ -9080,6 +9910,10 @@
   var mdfour64_X = new Int32Array(16)
 
   /* this applies md4 to 64 byte chunks */
+  // JS: the macros ROUND1, ROUND2 and ROUND3 of C (with F, G, H and lshift)
+  // are written out below, as the C preprocessor expands them: 48 calls of
+  // functions for each block of 64 bytes made the checksum of a map, in
+  // CM_LoadMap, take most of the time of its loading
   function mdfour64(M) {
     var j
     var AA
@@ -9091,6 +9925,7 @@
     var B
     var C
     var D
+    var t
 
     for (j = 0; j < 16; j++) {
       X[j] = M[j]
@@ -9105,56 +9940,105 @@
     CC = C
     DD = D
 
-    A = mdfour_ROUND1(A, B, C, D, X, 0, 3)
-    D = mdfour_ROUND1(D, A, B, C, X, 1, 7)
-    C = mdfour_ROUND1(C, D, A, B, X, 2, 11)
-    B = mdfour_ROUND1(B, C, D, A, X, 3, 19)
-    A = mdfour_ROUND1(A, B, C, D, X, 4, 3)
-    D = mdfour_ROUND1(D, A, B, C, X, 5, 7)
-    C = mdfour_ROUND1(C, D, A, B, X, 6, 11)
-    B = mdfour_ROUND1(B, C, D, A, X, 7, 19)
-    A = mdfour_ROUND1(A, B, C, D, X, 8, 3)
-    D = mdfour_ROUND1(D, A, B, C, X, 9, 7)
-    C = mdfour_ROUND1(C, D, A, B, X, 10, 11)
-    B = mdfour_ROUND1(B, C, D, A, X, 11, 19)
-    A = mdfour_ROUND1(A, B, C, D, X, 12, 3)
-    D = mdfour_ROUND1(D, A, B, C, X, 13, 7)
-    C = mdfour_ROUND1(C, D, A, B, X, 14, 11)
-    B = mdfour_ROUND1(B, C, D, A, X, 15, 19)
-
-    A = mdfour_ROUND2(A, B, C, D, X, 0, 3)
-    D = mdfour_ROUND2(D, A, B, C, X, 4, 5)
-    C = mdfour_ROUND2(C, D, A, B, X, 8, 9)
-    B = mdfour_ROUND2(B, C, D, A, X, 12, 13)
-    A = mdfour_ROUND2(A, B, C, D, X, 1, 3)
-    D = mdfour_ROUND2(D, A, B, C, X, 5, 5)
-    C = mdfour_ROUND2(C, D, A, B, X, 9, 9)
-    B = mdfour_ROUND2(B, C, D, A, X, 13, 13)
-    A = mdfour_ROUND2(A, B, C, D, X, 2, 3)
-    D = mdfour_ROUND2(D, A, B, C, X, 6, 5)
-    C = mdfour_ROUND2(C, D, A, B, X, 10, 9)
-    B = mdfour_ROUND2(B, C, D, A, X, 14, 13)
-    A = mdfour_ROUND2(A, B, C, D, X, 3, 3)
-    D = mdfour_ROUND2(D, A, B, C, X, 7, 5)
-    C = mdfour_ROUND2(C, D, A, B, X, 11, 9)
-    B = mdfour_ROUND2(B, C, D, A, X, 15, 13)
-
-    A = mdfour_ROUND3(A, B, C, D, X, 0, 3)
-    D = mdfour_ROUND3(D, A, B, C, X, 8, 9)
-    C = mdfour_ROUND3(C, D, A, B, X, 4, 11)
-    B = mdfour_ROUND3(B, C, D, A, X, 12, 15)
-    A = mdfour_ROUND3(A, B, C, D, X, 2, 3)
-    D = mdfour_ROUND3(D, A, B, C, X, 10, 9)
-    C = mdfour_ROUND3(C, D, A, B, X, 6, 11)
-    B = mdfour_ROUND3(B, C, D, A, X, 14, 15)
-    A = mdfour_ROUND3(A, B, C, D, X, 1, 3)
-    D = mdfour_ROUND3(D, A, B, C, X, 9, 9)
-    C = mdfour_ROUND3(C, D, A, B, X, 5, 11)
-    B = mdfour_ROUND3(B, C, D, A, X, 13, 15)
-    A = mdfour_ROUND3(A, B, C, D, X, 3, 3)
-    D = mdfour_ROUND3(D, A, B, C, X, 11, 9)
-    C = mdfour_ROUND3(C, D, A, B, X, 7, 11)
-    B = mdfour_ROUND3(B, C, D, A, X, 15, 15)
+    // ROUND1
+    t = (A + ((B & C) | (~B & D)) + X[0]) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (~A & C)) + X[1]) | 0
+    D = (t << 7) | (t >>> 25)
+    t = (C + ((D & A) | (~D & B)) + X[2]) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + ((C & D) | (~C & A)) + X[3]) | 0
+    B = (t << 19) | (t >>> 13)
+    t = (A + ((B & C) | (~B & D)) + X[4]) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (~A & C)) + X[5]) | 0
+    D = (t << 7) | (t >>> 25)
+    t = (C + ((D & A) | (~D & B)) + X[6]) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + ((C & D) | (~C & A)) + X[7]) | 0
+    B = (t << 19) | (t >>> 13)
+    t = (A + ((B & C) | (~B & D)) + X[8]) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (~A & C)) + X[9]) | 0
+    D = (t << 7) | (t >>> 25)
+    t = (C + ((D & A) | (~D & B)) + X[10]) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + ((C & D) | (~C & A)) + X[11]) | 0
+    B = (t << 19) | (t >>> 13)
+    t = (A + ((B & C) | (~B & D)) + X[12]) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (~A & C)) + X[13]) | 0
+    D = (t << 7) | (t >>> 25)
+    t = (C + ((D & A) | (~D & B)) + X[14]) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + ((C & D) | (~C & A)) + X[15]) | 0
+    B = (t << 19) | (t >>> 13)
+    // ROUND2
+    t = (A + ((B & C) | (B & D) | (C & D)) + X[0] + 0x5a827999) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (A & C) | (B & C)) + X[4] + 0x5a827999) | 0
+    D = (t << 5) | (t >>> 27)
+    t = (C + ((D & A) | (D & B) | (A & B)) + X[8] + 0x5a827999) | 0
+    C = (t << 9) | (t >>> 23)
+    t = (B + ((C & D) | (C & A) | (D & A)) + X[12] + 0x5a827999) | 0
+    B = (t << 13) | (t >>> 19)
+    t = (A + ((B & C) | (B & D) | (C & D)) + X[1] + 0x5a827999) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (A & C) | (B & C)) + X[5] + 0x5a827999) | 0
+    D = (t << 5) | (t >>> 27)
+    t = (C + ((D & A) | (D & B) | (A & B)) + X[9] + 0x5a827999) | 0
+    C = (t << 9) | (t >>> 23)
+    t = (B + ((C & D) | (C & A) | (D & A)) + X[13] + 0x5a827999) | 0
+    B = (t << 13) | (t >>> 19)
+    t = (A + ((B & C) | (B & D) | (C & D)) + X[2] + 0x5a827999) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (A & C) | (B & C)) + X[6] + 0x5a827999) | 0
+    D = (t << 5) | (t >>> 27)
+    t = (C + ((D & A) | (D & B) | (A & B)) + X[10] + 0x5a827999) | 0
+    C = (t << 9) | (t >>> 23)
+    t = (B + ((C & D) | (C & A) | (D & A)) + X[14] + 0x5a827999) | 0
+    B = (t << 13) | (t >>> 19)
+    t = (A + ((B & C) | (B & D) | (C & D)) + X[3] + 0x5a827999) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + ((A & B) | (A & C) | (B & C)) + X[7] + 0x5a827999) | 0
+    D = (t << 5) | (t >>> 27)
+    t = (C + ((D & A) | (D & B) | (A & B)) + X[11] + 0x5a827999) | 0
+    C = (t << 9) | (t >>> 23)
+    t = (B + ((C & D) | (C & A) | (D & A)) + X[15] + 0x5a827999) | 0
+    B = (t << 13) | (t >>> 19)
+    // ROUND3
+    t = (A + (B ^ C ^ D) + X[0] + 0x6ed9eba1) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + (A ^ B ^ C) + X[8] + 0x6ed9eba1) | 0
+    D = (t << 9) | (t >>> 23)
+    t = (C + (D ^ A ^ B) + X[4] + 0x6ed9eba1) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + (C ^ D ^ A) + X[12] + 0x6ed9eba1) | 0
+    B = (t << 15) | (t >>> 17)
+    t = (A + (B ^ C ^ D) + X[2] + 0x6ed9eba1) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + (A ^ B ^ C) + X[10] + 0x6ed9eba1) | 0
+    D = (t << 9) | (t >>> 23)
+    t = (C + (D ^ A ^ B) + X[6] + 0x6ed9eba1) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + (C ^ D ^ A) + X[14] + 0x6ed9eba1) | 0
+    B = (t << 15) | (t >>> 17)
+    t = (A + (B ^ C ^ D) + X[1] + 0x6ed9eba1) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + (A ^ B ^ C) + X[9] + 0x6ed9eba1) | 0
+    D = (t << 9) | (t >>> 23)
+    t = (C + (D ^ A ^ B) + X[5] + 0x6ed9eba1) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + (C ^ D ^ A) + X[13] + 0x6ed9eba1) | 0
+    B = (t << 15) | (t >>> 17)
+    t = (A + (B ^ C ^ D) + X[3] + 0x6ed9eba1) | 0
+    A = (t << 3) | (t >>> 29)
+    t = (D + (A ^ B ^ C) + X[11] + 0x6ed9eba1) | 0
+    D = (t << 9) | (t >>> 23)
+    t = (C + (D ^ A ^ B) + X[7] + 0x6ed9eba1) | 0
+    C = (t << 11) | (t >>> 21)
+    t = (B + (C ^ D ^ A) + X[15] + 0x6ed9eba1) | 0
+    B = (t << 15) | (t >>> 17)
 
     A = (A + AA) | 0
     B = (B + BB) | 0
@@ -12646,27 +13530,28 @@
   // returns -1, or the plane index with result.flipped set
   var cm_flipped = false
 
+  // JS: invplane, which C fills on the stack (VectorNegate, then its dist), is
+  // not made: the tests below use -plane[i], the same values. CM_FindPlane2
+  // calls this for every plane found so far, and the arrays made on every
+  // call were a large part of the loading of the patches of a map
   function CM_PlaneEqual(p, plane) {
-    var invplane = [0, 0, 0, 0]
+    var pp = p.plane
 
     if (
-      Math.abs(p.plane[0] - plane[0]) < NORMAL_EPSILON &&
-      Math.abs(p.plane[1] - plane[1]) < NORMAL_EPSILON &&
-      Math.abs(p.plane[2] - plane[2]) < NORMAL_EPSILON &&
-      Math.abs(p.plane[3] - plane[3]) < DIST_EPSILON
+      Math.abs(pp[0] - plane[0]) < NORMAL_EPSILON &&
+      Math.abs(pp[1] - plane[1]) < NORMAL_EPSILON &&
+      Math.abs(pp[2] - plane[2]) < NORMAL_EPSILON &&
+      Math.abs(pp[3] - plane[3]) < DIST_EPSILON
     ) {
       cm_flipped = false
       return true
     }
 
-    VectorNegate(plane, invplane)
-    invplane[3] = -plane[3]
-
     if (
-      Math.abs(p.plane[0] - invplane[0]) < NORMAL_EPSILON &&
-      Math.abs(p.plane[1] - invplane[1]) < NORMAL_EPSILON &&
-      Math.abs(p.plane[2] - invplane[2]) < NORMAL_EPSILON &&
-      Math.abs(p.plane[3] - invplane[3]) < DIST_EPSILON
+      Math.abs(pp[0] - -plane[0]) < NORMAL_EPSILON &&
+      Math.abs(pp[1] - -plane[1]) < NORMAL_EPSILON &&
+      Math.abs(pp[2] - -plane[2]) < NORMAL_EPSILON &&
+      Math.abs(pp[3] - -plane[3]) < DIST_EPSILON
     ) {
       cm_flipped = true
       return true
@@ -14035,13 +14920,18 @@
     }
   }
 
+  // JS: the nodes that Huff_increment fixes up on the way back, kept from one
+  // call to the next (a new array per call made MSG_initHuffman far slower)
+  var huff_incrementStack = []
+
   // Do the increments
   function Huff_increment(huff, node) {
     var lnode
 
     // the recursion of the C code on node->parent becomes a loop that
     // remembers the nodes whose list position is fixed up on the way back
-    var stack = []
+    var stack = huff_incrementStack
+    var depth = 0
 
     while (node) {
       if (node.next !== null && node.next.weight === node.weight) {
@@ -14067,12 +14957,15 @@
       if (!node.parent) {
         break
       }
-      stack.push(node)
+      stack[depth] = node
+      depth = depth + 1
       node = node.parent
     }
 
-    while (stack.length) {
-      node = stack.pop()
+    while (depth > 0) {
+      depth = depth - 1
+      node = stack[depth]
+      stack[depth] = null
       if (node.prev === node.parent) {
         Huff_swaplist(node, node.parent)
         if (node.head.node === node) {
@@ -14331,6 +15224,70 @@
 
     mbuf.cursize = (huff_bloc >> 3) + offset
     mbuf.data.set(seq.subarray(0, huff_bloc >> 3), offset)
+  }
+
+  // JS only: makes dst a copy of src, node for node: the tree, the list, the
+  // blocks (the slots shared by the nodes of a block), the free slots and the
+  // counters, as if dst had been given the same updates (MSG_initHuffman)
+  function Huff_Copy(dst, src) {
+    var nodes = src.nodeList
+    var copies = []
+    var slots = []
+    var slotCopies = []
+    var node
+    var copy
+    var i
+
+    // the node of dst for a node of src
+    function copyOfNode(n) {
+      return n === null ? null : copies[nodes.indexOf(n)]
+    }
+
+    // the slot of dst for a slot of src, made the first time
+    function copyOfSlot(slot) {
+      var k
+
+      if (slot === null) {
+        return null
+      }
+      k = slots.indexOf(slot)
+      if (k < 0) {
+        k = slots.length
+        slots.push(slot)
+        slotCopies.push({ node: copyOfNode(slot.node) })
+      }
+      return slotCopies[k]
+    }
+
+    for (i = 0; i < nodes.length; i++) {
+      copies.push(new node_t())
+    }
+    for (i = 0; i < nodes.length; i++) {
+      node = nodes[i]
+      copy = copies[i]
+      copy.left = copyOfNode(node.left)
+      copy.right = copyOfNode(node.right)
+      copy.parent = copyOfNode(node.parent)
+      copy.next = copyOfNode(node.next)
+      copy.prev = copyOfNode(node.prev)
+      copy.head = copyOfSlot(node.head)
+      copy.weight = node.weight
+      copy.symbol = node.symbol
+    }
+
+    dst.blocNode = src.blocNode
+    dst.blocPtrs = src.blocPtrs
+    dst.tree = copyOfNode(src.tree)
+    dst.lhead = copyOfNode(src.lhead)
+    dst.ltail = copyOfNode(src.ltail)
+    for (i = 0; i < HMAX + 1; i++) {
+      dst.loc[i] = copyOfNode(src.loc[i])
+    }
+    dst.freelist = []
+    for (i = 0; i < src.freelist.length; i++) {
+      dst.freelist.push(copyOfSlot(src.freelist[i]))
+    }
+    dst.nodeList = copies
   }
 
   function Huff_Init(huff) {
@@ -15786,16 +16743,58 @@
 
   function MSG_initHuffman() {
     var i
-    var j
 
     msgInit = true
     Huff_Init(msgHuff)
     for (i = 0; i < 256; i++) {
-      for (j = 0; j < msg_hData[i]; j++) {
-        Huff_addRef(msgHuff.compressor, i) // Do update
-        Huff_addRef(msgHuff.decompressor, i) // Do update
-      }
+      MSG_initHuffmanByte(i)
     }
+    // JS: the decompressor gets the same updates as the compressor, so it is
+    // made a copy of it (Huff_Copy), in a fraction of the time
+    Huff_Copy(msgHuff.decompressor, msgHuff.compressor)
+  }
+
+  // JS: the updates of the byte value i, the inner loop of MSG_initHuffman,
+  // given to the compressor only (see MSG_initHuffman)
+  function MSG_initHuffmanByte(i) {
+    var j
+
+    for (j = 0; j < msg_hData[i]; j++) {
+      Huff_addRef(msgHuff.compressor, i) // Do update
+    }
+  }
+
+  // JS: the start of the game (main) makes the trees in parts, one byte value
+  // per part (Com_RunPart in common.js), so that no frame takes long; the
+  // first MSG_Init then finds them made. The updates are the same, in the
+  // same order, as in MSG_initHuffman, which MSG_Init still runs if the trees
+  // are not made.
+  var msg_initHuffmanNext = 0 // the next byte value
+
+  function MSG_initHuffmanInParts() {
+    if (msgInit) {
+      return
+    }
+    Huff_Init(msgHuff)
+    msg_initHuffmanNext = 0
+    Com_RunPart(MSG_initHuffmanPart)
+  }
+
+  function MSG_initHuffmanPart() {
+    // made by MSG_Init meanwhile
+    if (msgInit) {
+      return
+    }
+
+    MSG_initHuffmanByte(msg_initHuffmanNext)
+    msg_initHuffmanNext = msg_initHuffmanNext + 1
+    if (msg_initHuffmanNext < 256) {
+      Com_RunPart(MSG_initHuffmanPart)
+      return
+    }
+
+    Huff_Copy(msgHuff.decompressor, msgHuff.compressor)
+    msgInit = true
   }
 
   //### qcommon/net_chan.js #####################################################
@@ -17160,6 +18159,11 @@
   //                                      number of fragments
   //   RegisterFont(fontName, pointSize, font)
   //                                      fills the fontInfo_t object
+  //   LoadWorld(name)                    returns true: the world loads in
+  //                                      parts, each with a call of
+  //   LoadWorldStep()                    (JavaScript only), which returns
+  //                                      true while there is another part
+  //                                      (RE_LoadWorldMap in tr_bsp.js)
   //   GetEntityToken()                   returns the next token of the world
   //                                      entity string, or null at its end
   //                                      (C fills a buffer and returns qfalse)
@@ -17185,6 +18189,10 @@
   //   FS_WriteFile(qpath, data)          data is a Uint8Array or a string
   //   CL_WriteAVIVideoFrame              left out with the AVI recording
   //   IN_Init(windowData)                windowData is the canvas
+  //   RunPart(part, alone)               JavaScript only: runs the function
+  //                                      part now, or in a later frame while
+  //                                      the game starts (see Com_RunPart in
+  //                                      common.js)
   //   Sys_GLimpSafeInit, Sys_GLimpInit, Sys_LowPhysicalMemory
   //                                      kept, they do nothing in a page
 
@@ -17347,6 +18355,12 @@
   // and parameters.  Return qfalse if the game doesn't recognize it as a command.
 
   var BOTAI_START_FRAME = 10 // ( int time );
+
+  // JS only: G_InitGame loads the bots in steps, so that no frame of the
+  // browser runs all the loading of a map (see sv_spawnSteps in sv_init.js).
+  // GAME_INIT runs the first step and GAME_INIT_STEP the next one; both return
+  // 1 while there is another step, and 0 when the game is initialized.
+  var GAME_INIT_STEP = 11
 
   //### cgame/cg_public.js ######################################################
 
@@ -49487,13 +50501,21 @@
     mapname = Q_strncpyz(map, MAX_QPATH)
 
     // start up the map
-    SV_SpawnServer(mapname, killBots)
+    // JS: the rest of the function runs once the map is loaded, in steps (see
+    // sv_spawnSteps in sv_init.js)
+    sv_mapCheat = cheat
+    SV_SpawnServer(mapname, killBots, SV_MapCheat)
+  }
 
+  // JS: the end of SV_Map_f, after SV_SpawnServer
+  var sv_mapCheat = false
+
+  function SV_MapCheat() {
     // set the cheat value
     // if the level was started with "map <levelname>", then
     // cheats will not be allowed.  If started with "devmap <levelname>"
     // then cheats will be allowed
-    if (cheat) {
+    if (sv_mapCheat) {
       Cvar_Set("sv_cheats", "1")
     } else {
       Cvar_Set("sv_cheats", "0")
@@ -49549,7 +50571,7 @@
       // restart the map the slow way
       mapname = Q_strncpyz(Cvar_VariableString("mapname"), MAX_QPATH)
 
-      SV_SpawnServer(mapname, false)
+      SV_SpawnServer(mapname, false, null)
       return
     }
 
@@ -51989,7 +53011,18 @@
 
     // use the current msec count for a random seed
     // init for this gamestate
-    VM_Call(gvm, GAME_INIT, sv.time, Com_Milliseconds(), restart)
+    // JS: GAME_INIT returns 1 while the game still loads the map in steps (see
+    // g_initStep in g_main.js), and so does SV_InitGameVM
+    return VM_Call(gvm, GAME_INIT, sv.time, Com_Milliseconds(), restart)
+  }
+
+  // JS: runs the steps of GAME_INIT at once
+  function SV_InitGameSteps() {
+    var more = true
+
+    while (more) {
+      more = VM_Call(gvm, GAME_INIT_STEP)
+    }
   }
 
   /*
@@ -52011,7 +53044,10 @@
       Com_Error(ERR_FATAL, "VM_Restart on game failed")
     }
 
-    SV_InitGameVM(true)
+    // JS: a map_restart runs the steps of GAME_INIT at once (see SV_InitGameVM)
+    if (SV_InitGameVM(true)) {
+      SV_InitGameSteps()
+    }
   }
 
   /*
@@ -52037,7 +53073,8 @@
       Com_Error(ERR_FATAL, "VM_Create on game failed")
     }
 
-    SV_InitGameVM(false)
+    // JS: 1 while GAME_INIT is not done (see SV_InitGameVM)
+    return SV_InitGameVM(false)
   }
 
   /*
@@ -52431,13 +53468,10 @@
   SV_TouchFile
   ================
   */
+  // JS: FS_TouchFile does what the FS_FOpenFileRead and FS_FCloseFile of C
+  // do, without inflating the file
   function SV_TouchFile(filename) {
-    var f
-
-    f = FS_FOpenFileRead(filename).handle
-    if (f) {
-      FS_FCloseFile(f)
-    }
+    FS_TouchFile(filename)
   }
 
   // JS: the snapshot entities that C allocates on the hunk
@@ -52451,6 +53485,46 @@
     return entities
   }
 
+  // JS: SV_SpawnServer loads the map in steps, and leaves the next one for the
+  // next frame of the browser (see com_suspended in common.js) once a frame
+  // has run them for SV_SPAWN_MSEC, so that no frame runs it all: the
+  // collision map, the game module (whose GAME_INIT loads the bots in
+  // steps too, see g_initStep in g_main.js), the frames that let everything
+  // settle, each client connected again, and the end. The C code is the same,
+  // in the same order, cut at those points; nothing else runs in between, as
+  // nothing else runs while C loads. It runs in steps only when Com_Frame runs
+  // the command (com_frameCommands): that frame stops at the command, and the
+  // last step runs the rest of it (Com_ResumeFrame), the rest of the command
+  // buffer first, as C goes on after the command. Called from elsewhere (an
+  // rcon command, the nextdemo of a demo), the steps run at once, as in C.
+  var sv_spawnSteps = false // the steps wait for the next frame
+  var sv_spawnName = "" // the map being loaded
+  var sv_spawnKillBots = false
+  var sv_spawnThen = null // what the caller does after SV_SpawnServer
+  var sv_spawnClient = 0 // the next client to connect again
+  var SV_SPAWN_MSEC = 20 // how long a frame runs the steps
+  var sv_spawnStart = 0 // when the frame started to run them
+  var sv_spawnStep = null // the step left for the next frame
+
+  // JS: the next step of SV_SpawnServer, now or in the next frame
+  function SV_SpawnServerNext(step) {
+    if (sv_spawnSteps && Sys_Milliseconds() - sv_spawnStart >= SV_SPAWN_MSEC) {
+      sv_spawnStep = step
+      com_suspended = SV_SpawnServerStep
+    } else {
+      step()
+    }
+  }
+
+  // JS: runs the step of SV_SpawnServer left for this frame
+  function SV_SpawnServerStep() {
+    var step = sv_spawnStep
+
+    sv_spawnStep = null
+    sv_spawnStart = Sys_Milliseconds()
+    step()
+  }
+
   /*
   ================
   SV_SpawnServer
@@ -52460,15 +53534,16 @@
   This is NOT called for map_restart
   ================
   */
-  function SV_SpawnServer(server, killBots) {
+  // JS: then is what the caller does after SV_SpawnServer (or null): the map
+  // is loaded in steps (see sv_spawnSteps), and SV_SpawnServerEnd calls it
+  function SV_SpawnServer(server, killBots, then) {
     var i
-    var checksum
-    var isBot
-    var systemInfo
-    var p
-    var denied
-    var client
-    var ent
+
+    sv_spawnSteps = com_frameCommands
+    sv_spawnStart = Sys_Milliseconds()
+    sv_spawnName = server
+    sv_spawnKillBots = killBots
+    sv_spawnThen = then
 
     // shut down the existing game if it is running
     SV_ShutdownGameProgs()
@@ -52535,10 +53610,25 @@
     sv.checksumFeed = (rand() << 16) ^ rand() ^ Com_Milliseconds()
     FS_Restart(sv.checksumFeed)
 
-    checksum = CM_LoadMap("maps/" + server + ".bsp", false)
+    SV_SpawnServerNext(SV_SpawnServerPrefetchMap)
+  }
+
+  // JS: a step of SV_SpawnServer, only to inflate the map in a step of its own
+  // (see FS_PrefetchFile)
+  function SV_SpawnServerPrefetchMap() {
+    FS_PrefetchFile("maps/" + sv_spawnName + ".bsp")
+
+    SV_SpawnServerNext(SV_SpawnServerLoadMap)
+  }
+
+  // JS: a step of SV_SpawnServer (see sv_spawnSteps)
+  function SV_SpawnServerLoadMap() {
+    var checksum
+
+    checksum = CM_LoadMap("maps/" + sv_spawnName + ".bsp", false)
 
     // set serverinfo visible name
-    Cvar_Set("mapname", server)
+    Cvar_Set("mapname", sv_spawnName)
 
     Cvar_Set("sv_mapChecksum", "" + checksum)
 
@@ -52556,8 +53646,45 @@
     // to load during actual gameplay
     sv.state = SS_LOADING
 
+    SV_SpawnServerNext(SV_SpawnServerPrefetchAAS)
+  }
+
+  // JS: a step of SV_SpawnServer, only to inflate the AAS file of the map,
+  // which the botlib reads in a step of GAME_INIT (AAS_LoadFiles), in a step
+  // of its own (see FS_PrefetchFile)
+  function SV_SpawnServerPrefetchAAS() {
+    if (Cvar_VariableIntegerValue("bot_enable")) {
+      FS_PrefetchFile("maps/" + sv_spawnName + ".aas")
+    }
+
+    SV_SpawnServerNext(SV_SpawnServerInitGame)
+  }
+
+  // JS: a step of SV_SpawnServer (see sv_spawnSteps)
+  function SV_SpawnServerInitGame() {
     // load and spawn all other entities
-    SV_InitGameProgs()
+    // JS: GAME_INIT loads the bots in steps (see SV_InitGameVM)
+    if (SV_InitGameProgs()) {
+      SV_SpawnServerNext(SV_SpawnServerInitGameStep)
+      return
+    }
+
+    SV_SpawnServerNext(SV_SpawnServerSettle)
+  }
+
+  // JS: a step of SV_SpawnServer: the next step of GAME_INIT
+  function SV_SpawnServerInitGameStep() {
+    if (VM_Call(gvm, GAME_INIT_STEP)) {
+      SV_SpawnServerNext(SV_SpawnServerInitGameStep)
+      return
+    }
+
+    SV_SpawnServerNext(SV_SpawnServerSettle)
+  }
+
+  // JS: a step of SV_SpawnServer (see sv_spawnSteps)
+  function SV_SpawnServerSettle() {
+    var i
 
     // don't allow a map_restart if game is modified
     sv_gametype.modified = false
@@ -52573,11 +53700,31 @@
     // create a baseline for more efficient communications
     SV_CreateBaseline()
 
-    for (i = 0; i < sv_maxclients.integer; i++) {
+    sv_spawnClient = 0
+    SV_SpawnServerNext(SV_SpawnServerClients)
+  }
+
+  // JS: a step of SV_SpawnServer: the loop over the clients, a step for each
+  // client connected (a bot loads its files)
+  function SV_SpawnServerClients() {
+    var i
+    var isBot
+    var denied
+    var client
+    var ent
+
+    for (i = sv_spawnClient; i < sv_maxclients.integer; i++) {
       // send the new gamestate to all connected clients
       if (svs.clients[i].state >= CS_CONNECTED) {
+        // JS: the next client in the next step
+        if (sv_spawnSteps && i > sv_spawnClient) {
+          sv_spawnClient = i
+          SV_SpawnServerNext(SV_SpawnServerClients)
+          return
+        }
+
         if (svs.clients[i].netchan.remoteAddress.type === NA_BOT) {
-          if (killBots) {
+          if (sv_spawnKillBots) {
             SV_DropClient(svs.clients[i], "")
             continue
           }
@@ -52612,6 +53759,15 @@
         }
       }
     }
+
+    SV_SpawnServerNext(SV_SpawnServerEnd)
+  }
+
+  // JS: the last step of SV_SpawnServer (see sv_spawnSteps)
+  function SV_SpawnServerEnd() {
+    var systemInfo
+    var p
+    var then
 
     // run another frame to allow things to look at all the players
     VM_Call(gvm, GAME_RUN_FRAME, sv.time)
@@ -52670,6 +53826,20 @@
     }
 
     Com_Printf("-----------------------------------\n")
+
+    // JS: an AAS file read ahead and not read (see SV_SpawnServerPrefetchAAS)
+    FS_ClearPrefetch()
+
+    then = sv_spawnThen
+    sv_spawnThen = null
+    if (then) {
+      then()
+    }
+
+    // JS: the rest of the frame that ran the command (see Com_FrameRest)
+    if (sv_spawnSteps) {
+      Com_ResumeFrame()
+    }
   }
 
   /*
@@ -59355,6 +60525,8 @@
 
   // was "static int recursive" in SCR_UpdateScreen
   var scr_recursive = 0
+  // JS: the screens SCR_UpdateScreen has drawn (see CL_InitCGameStep)
+  var scr_drawn = 0
 
   /*
   ==================
@@ -59381,6 +60553,7 @@
     // If there is no VM, there are also no rendering commands issued. Stop the renderer in
     // that case.
     if (uivm || com_dedicated.integer) {
+      scr_drawn = scr_drawn + 1
       // XXX
       in_anaglyphMode = Cvar_VariableIntegerValue("r_anaglyphMode")
       // if running in stereo, we need to draw the frame twice
@@ -60670,12 +61843,22 @@
 
   // JS: the next step of the loading of the cgame (see CL_InitCGame)
   function CL_InitCGameStep() {
+    var drawn = scr_drawn
+
     if (!cgvm) {
       return
     }
 
     if (VM_Call(cgvm, CG_INIT_STEP)) {
       com_suspended = CL_InitCGameStep
+      // JS: a step that drew a loading screen ends the frame, so that the
+      // browser shows every screen the cgame draws, as in the asm.js build,
+      // where each trap_UpdateScreen waits for the browser. Steps that take
+      // less than COM_SUSPENDED_MSEC would otherwise draw several screens in
+      // one frame, and the browser would show only the last one.
+      if (scr_drawn !== drawn) {
+        com_suspendedYield = true
+      }
       return
     }
 
@@ -65324,6 +66507,9 @@
   Also called by Com_Error
   =================
   */
+  // JS: CL_DownloadsComplete and Com_Error do its work in steps instead
+  // (CL_StartHunkUsersInSteps, com_errorStartHunkUsers)
+  // eslint-disable-next-line no-unused-vars
   function CL_FlushMemory() {
     CL_ClearMemory(false)
     CL_StartHunkUsers(false)
@@ -66000,12 +67186,22 @@
     // this will also (re)load the UI
     // if this is a local client then only the client part of the hunk
     // will be cleared, note that this is done after the hunk mark has been set
-    CL_FlushMemory()
+    // JS: CL_FlushMemory, with the renderer and the UI started in steps (see
+    // CL_StartHunkUsersInSteps); the CGame starts after them
+    CL_ClearMemory(false)
+    CL_StartHunkUsersInSteps(CL_DownloadsCompleteCGame)
+  }
 
+  // JS: the rest of CL_DownloadsComplete, once the renderer and the UI are
+  // started (see CL_StartHunkUsersInSteps)
+  function CL_DownloadsCompleteCGame() {
     // initialize the CGame
     cls.cgameStarted = true
     // JS: what follows runs once the cgame is loaded (see CL_InitCGame)
     CL_InitCGame(CL_DownloadsCompleteDone)
+    // JS: the browser shows the first loading screen of the cgame before its
+    // next step, as when this frame ended with CL_DownloadsComplete
+    com_suspendedYield = true
   }
 
   // JS: the end of CL_DownloadsComplete, once the cgame is loaded
@@ -66613,6 +67809,12 @@
     // this sets up the renderer and calls R_Init
     re.BeginRegistration(cls.glconfig)
 
+    // JS: the rest runs after the parts of R_Init (see Com_RunPart)
+    Com_RunPart(CL_InitRendererEnd)
+  }
+
+  // JS: the end of CL_InitRenderer
+  function CL_InitRendererEnd() {
     // load character sets
     cls.charSetShader = re.RegisterShader("gfx/2d/bigchars")
     cls.whiteShader = re.RegisterShader("white")
@@ -66647,6 +67849,13 @@
       return
     }
 
+    // JS: the rest runs after the parts of CL_InitRenderer, alone in its
+    // frame: the ui takes long to start (see Com_RunPart)
+    Com_RunPart(CL_StartHunkUsersEnd, true)
+  }
+
+  // JS: the end of CL_StartHunkUsers, when rendererOnly is false
+  function CL_StartHunkUsersEnd() {
     if (!cls.soundStarted) {
       cls.soundStarted = true
       S_Init()
@@ -66665,6 +67874,36 @@
       cls.uiStarted = true
       CL_InitUI()
     }
+  }
+
+  // JS: CL_StartHunkUsers(false), then what the caller does next (then), in
+  // steps for the loading of a map (CL_DownloadsComplete): the renderer, then
+  // the sound and the UI, then the caller, each after the frame may have
+  // ended (see com_suspended in common.js), instead of one frame of about
+  // 70 ms. Nothing else runs between the steps, and nothing is drawn until
+  // the cgame draws its first loading screen, as in C: the browser shows the
+  // same screen until then. CL_StartHunkUsers(true) starts the renderer
+  // only, and a second call starts the rest, as one call with false does
+  var cl_hunkUsersThen = null
+
+  function CL_StartHunkUsersInSteps(then) {
+    cl_hunkUsersThen = then
+    CL_StartHunkUsers(true)
+    com_suspended = CL_StartHunkUsersStep
+  }
+
+  // JS: the second step of CL_StartHunkUsersInSteps
+  function CL_StartHunkUsersStep() {
+    CL_StartHunkUsers(false)
+    com_suspended = CL_StartHunkUsersDone
+  }
+
+  // JS: the last step of CL_StartHunkUsersInSteps
+  function CL_StartHunkUsersDone() {
+    var then = cl_hunkUsersThen
+
+    cl_hunkUsersThen = null
+    then()
   }
 
   // JS: CL_RefMalloc is left out: the renderer allocates ordinary objects
@@ -66729,6 +67968,9 @@
     ri.Sys_GLimpSafeInit = Sys_GLimpSafeInit
     ri.Sys_GLimpInit = Sys_GLimpInit
     ri.Sys_LowPhysicalMemory = Sys_LowPhysicalMemory
+
+    // JS: the start of the game in parts (see Com_RunPart in common.js)
+    ri.RunPart = Com_RunPart
 
     ret = GetRefAPI(REF_API_VERSION, ri)
 
@@ -75086,13 +76328,25 @@
   // -- AL Buffer State
   // -------------------------------------------------------
 
+  // JS: true where the machine stores the low byte of a 16 bit value first,
+  // as the sample bytes have it
+  var AL_littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+  // JS only: whether the 16 bit samples of the first size bytes of pData (a
+  // Uint8Array) can be read through an Int16Array: on a little-endian machine,
+  // with the bytes at an even offset and all there
+  function AL_CanReadShorts(pData, size) {
+    return AL_littleEndian && (pData.byteOffset & 1) === 0 && size <= pData.length
+  }
+
   /*
   ===============
   qalBufferData
 
   JS: pData is a Uint8Array of the bytes of the samples (little-endian 16
   bit samples, or unsigned 8 bit samples), from its first element; 16 bit
-  samples are read with S_ReadShort (snd_local.js)
+  samples are read with S_ReadShort (snd_local.js), or through an
+  Int16Array where that gives the same values (AL_CanReadShorts)
   ===============
   */
   function qalBufferData(bufferId, format, pData, size, freq) {
@@ -75101,6 +76355,7 @@
     var channel0
     var channel1
     var i
+    var shorts
 
     if (!AL_currentCtx) {
       return
@@ -75134,8 +76389,16 @@
           if (size > 0) {
             audioBuf = AL_createAudioBuffer(AL_currentCtx, 1, size >> 1, freq)
             channel0 = AL_channelData(audioBuf, 0)
-            for (i = 0; i < size >> 1; i++) {
-              channel0[i] = S_ReadShort(pData, i) * 0.000030517578125 /* 1/32768 */
+            if (AL_CanReadShorts(pData, size)) {
+              // JS: the values of S_ReadShort, read through a 16 bit view
+              shorts = new Int16Array(pData.buffer, pData.byteOffset, size >> 1)
+              for (i = 0; i < size >> 1; i++) {
+                channel0[i] = shorts[i] * 0.000030517578125 /* 1/32768 */
+              }
+            } else {
+              for (i = 0; i < size >> 1; i++) {
+                channel0[i] = S_ReadShort(pData, i) * 0.000030517578125 /* 1/32768 */
+              }
             }
           }
           buf.bytesPerSample = 2
@@ -75161,11 +76424,20 @@
             audioBuf = AL_createAudioBuffer(AL_currentCtx, 2, size >> 2, freq)
             channel0 = AL_channelData(audioBuf, 0)
             channel1 = AL_channelData(audioBuf, 1)
-            for (i = 0; i < size >> 2; i++) {
-              channel0[i] =
-                S_ReadShort(pData, 2 * i) * 0.000030517578125 /* 1/32768 */
-              channel1[i] =
-                S_ReadShort(pData, 2 * i + 1) * 0.000030517578125 /* 1/32768 */
+            if (AL_CanReadShorts(pData, size)) {
+              // JS: the values of S_ReadShort, read through a 16 bit view
+              shorts = new Int16Array(pData.buffer, pData.byteOffset, size >> 1)
+              for (i = 0; i < size >> 2; i++) {
+                channel0[i] = shorts[2 * i] * 0.000030517578125 /* 1/32768 */
+                channel1[i] = shorts[2 * i + 1] * 0.000030517578125 /* 1/32768 */
+              }
+            } else {
+              for (i = 0; i < size >> 2; i++) {
+                channel0[i] =
+                  S_ReadShort(pData, 2 * i) * 0.000030517578125 /* 1/32768 */
+                channel1[i] =
+                  S_ReadShort(pData, 2 * i + 1) * 0.000030517578125 /* 1/32768 */
+              }
             }
           }
           buf.bytesPerSample = 2
@@ -80201,7 +81473,9 @@
     return new DataView(data.buffer, data.byteOffset, data.byteLength)
   }
 
-  // JS: length bytes of data from offset as a string, one character per byte
+  // JS: length bytes of data from offset as a string, one character per byte.
+  // apply takes the typed array itself (ES5.1 reads any object with a
+  // length), which is ten times faster than copying it to an Array first
   function R_BytesToString(data, offset, length) {
     var out = []
     var i
@@ -80209,12 +81483,7 @@
     var stop
     for (i = offset; i < end; i = i + 8192) {
       stop = i + 8192 < end ? i + 8192 : end
-      out.push(
-        String.fromCharCode.apply(
-          null,
-          Array.prototype.slice.call(data.subarray(i, stop))
-        )
-      )
+      out.push(String.fromCharCode.apply(null, data.subarray(i, stop)))
     }
     return out.join("")
   }
@@ -80333,7 +81602,9 @@
   //   their GL_TEXTURE_ENV_MODE GL_MODULATE / GL_REPLACE / GL_DECAL / GL_ADD
   //   with the GL 1.x rules for the base format of the bound texture, color
   //   array or current color, alpha test, clip plane 0), compiled on first
-  //   use and cached. Two texture units (qglActiveTextureARB,
+  //   use and cached; QGL_Init starts the programs of the states the renderer
+  //   draws the game data with (QGL_EARLY_PROGRAMS), so that the GPU process
+  //   compiles them while the game loads. Two texture units (qglActiveTextureARB,
   //   qglClientActiveTextureARB). A unit whose texture has no level 0 image is
   //   disabled, like an incomplete texture in GL 1.x.
   //   qglClipPlane(GL_CLIP_PLANE0) is done in the fragment shader with the
@@ -80580,14 +81851,18 @@
   var qgl_extUint = null // OES_element_index_uint
   var qgl_extAniso = null // EXT_texture_filter_anisotropic
   var qgl_extDepthTexture = null // WEBGL_depth_texture
+  var qgl_extParallel = null // KHR_parallel_shader_compile
   var qgl_st = null // qgl_state_t
   var qgl_error = GL_NO_ERROR // first error found by the emulation
+  var qgl_readErrorAtPresent = false // QGL_Present reads the errors of WebGL
   var qgl_version = 0 // counter that versions the matrices and the clip plane
 
   var qgl_textures = [] // qgl_texture_t by texture name
   var qgl_nextTextureName = 1
   var qgl_programs = {} // qgl_program_t by state key
   var qgl_currentProgram = null
+  var qgl_pendingPrograms = 0 // programs whose link was not read yet
+  var qgl_newProgramDrawn = false // the frame drew with a program it read
 
   var qgl_vbos = [null, null, null, null] // one buffer per client array
   var qgl_immVbo = null
@@ -80740,6 +82015,12 @@
 
   function qgl_program_t() {
     this.program = null
+    // the shaders until the link is read (QGL_ReadLink), and the state
+    this.vs = null
+    this.fs = null
+    this.pending = false
+    this.alphaFunc = 0
+    this.clip = 0
     this.u_mv = null
     this.u_proj = null
     this.u_alphaRef = null
@@ -80775,22 +82056,21 @@
   ==============================================================================
   */
 
+  // WebGL compiles and links in the GPU process while the script goes on;
+  // the first query of a result (a status, a uniform location) waits for
+  // the work, and for every command sent before it. So the link is started
+  // (QGL_StartLink) and read later (QGL_CheckLink) with one query, and the
+  // compile status of the shaders is only read when the link failed.
   function QGL_CompileShader(type, source) {
     var gl = qgl_gl
     var shader = gl.createShader(type)
     gl.shaderSource(shader, source)
     gl.compileShader(shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      throw new Error("qgl: shader compile failed: " + gl.getShaderInfoLog(shader))
-    }
     return shader
   }
 
-  function QGL_LinkProgram(vertexSource, fragmentSource) {
+  function QGL_StartLink(program, vs, fs) {
     var gl = qgl_gl
-    var program = gl.createProgram()
-    var vs = QGL_CompileShader(gl.VERTEX_SHADER, vertexSource)
-    var fs = QGL_CompileShader(gl.FRAGMENT_SHADER, fragmentSource)
     gl.attachShader(program, vs)
     gl.attachShader(program, fs)
     gl.bindAttribLocation(program, QGL_ATTR_POS, "a_pos")
@@ -80798,12 +82078,75 @@
     gl.bindAttribLocation(program, QGL_ATTR_TC0, "a_tc0")
     gl.bindAttribLocation(program, QGL_ATTR_TC1, "a_tc1")
     gl.linkProgram(program)
+  }
+
+  function QGL_CheckLink(program, vs, fs) {
+    var gl = qgl_gl
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+        throw new Error("qgl: shader compile failed: " + gl.getShaderInfoLog(vs))
+      }
+      if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+        throw new Error("qgl: shader compile failed: " + gl.getShaderInfoLog(fs))
+      }
       throw new Error("qgl: program link failed: " + gl.getProgramInfoLog(program))
     }
     gl.deleteShader(vs)
     gl.deleteShader(fs)
+  }
+
+  // Reads the link of a program started by QGL_StartProgram or
+  // QGL_StartInternalProgram
+  function QGL_ReadLink(p) {
+    QGL_CheckLink(p.program, p.vs, p.fs)
+    p.vs = null
+    p.fs = null
+    p.pending = false
+  }
+
+  function QGL_LinkProgram(vertexSource, fragmentSource) {
+    var gl = qgl_gl
+    var program = gl.createProgram()
+    var vs = QGL_CompileShader(gl.VERTEX_SHADER, vertexSource)
+    var fs = QGL_CompileShader(gl.FRAGMENT_SHADER, fragmentSource)
+    QGL_StartLink(program, vs, fs)
+    QGL_CheckLink(program, vs, fs)
     return program
+  }
+
+  // Starts the link of a program of the emulation that is not used at once
+  // (the depth reads); QGL_UseInternalProgram reads it at its first use
+  function QGL_StartInternalProgram(vertexSource, fragmentSource) {
+    var gl = qgl_gl
+    var p = new qgl_program_t()
+    p.program = gl.createProgram()
+    p.vs = QGL_CompileShader(gl.VERTEX_SHADER, vertexSource)
+    p.fs = QGL_CompileShader(gl.FRAGMENT_SHADER, fragmentSource)
+    QGL_StartLink(p.program, p.vs, p.fs)
+    p.pending = true
+    return p
+  }
+
+  // Makes a program of QGL_StartInternalProgram current. Returns true the
+  // first time, when the caller sets the uniforms that never change.
+  function QGL_UseInternalProgram(p) {
+    var gl = qgl_gl
+    var first = p.pending
+
+    if (first) {
+      QGL_ReadLink(p)
+    }
+    gl.useProgram(p.program)
+    return first
+  }
+
+  function QGL_DeleteProgram(p) {
+    var gl = qgl_gl
+    if (p.pending) {
+      gl.deleteShader(p.vs)
+      gl.deleteShader(p.fs)
+    }
+    gl.deleteProgram(p.program)
   }
 
   var QGL_FRAGMENT_PRECISION =
@@ -80973,6 +82316,8 @@
       ? null
       : gl.getExtension("WEBGL_depth_texture") ||
         gl.getExtension("WEBKIT_WEBGL_depth_texture")
+    // tells when a link is done without waiting for it (QGL_Present)
+    qgl_extParallel = gl.getExtension("KHR_parallel_shader_compile")
 
     qgl_st = new qgl_state_t()
     qgl_error = GL_NO_ERROR
@@ -80980,6 +82325,8 @@
     qgl_nextTextureName = 1
     qgl_programs = {}
     qgl_currentProgram = null
+    qgl_pendingPrograms = 0
+    qgl_newProgramDrawn = false
 
     for (i = 0; i < 4; i++) {
       qgl_vbos[i] = gl.createBuffer()
@@ -81047,7 +82394,7 @@
 
     if (qgl_webgl2 || qgl_extDepthTexture) {
       // reads depth values: 24 bits packed in the red, green and blue bytes
-      qgl_depthProgram = QGL_LinkProgram(
+      qgl_depthProgram = QGL_StartInternalProgram(
         "attribute vec4 a_pos;\n" +
           "void main() {\n" +
           "  gl_Position = vec4(a_pos.xy, 0.0, 1.0);\n" +
@@ -81066,8 +82413,6 @@
           "  gl_FragColor = vec4(r, g, b, 255.0) / 255.0;\n" +
           "}\n"
       )
-      gl.useProgram(qgl_depthProgram)
-      gl.uniform1i(gl.getUniformLocation(qgl_depthProgram, "u_depth"), 0)
     }
 
     if (!QGL_CreateFramebuffer(width, height)) {
@@ -81084,6 +82429,8 @@
     qgl_st.scissor[2] = width
     qgl_st.scissor[3] = height
     QGL_ReapplyState()
+
+    QGL_StartEarlyPrograms()
     return true
   }
 
@@ -81105,11 +82452,12 @@
     qgl_textures = []
     for (k in qgl_programs) {
       if (Object.prototype.hasOwnProperty.call(qgl_programs, k)) {
-        gl.deleteProgram(qgl_programs[k].program)
+        QGL_DeleteProgram(qgl_programs[k])
       }
     }
     qgl_programs = {}
     qgl_currentProgram = null
+    qgl_pendingPrograms = 0
     for (i = 0; i < 4; i++) {
       gl.deleteBuffer(qgl_vbos[i])
       qgl_vbos[i] = null
@@ -81120,7 +82468,7 @@
     gl.deleteTexture(qgl_gammaTexture)
     gl.deleteProgram(qgl_presentProgram)
     if (qgl_depthProgram) {
-      gl.deleteProgram(qgl_depthProgram)
+      QGL_DeleteProgram(qgl_depthProgram)
     }
     qgl_immVbo = null
     qgl_indexBuffer = null
@@ -81224,6 +82572,13 @@
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, qgl_gammaTexture)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    QGL_FinishLinkedPrograms()
+    if (qgl_readErrorAtPresent) {
+      // one wait for the frame (QGL_GetErrorAtPresent): the GPU process has
+      // then run the frame, and the browser shows it before the next one
+      qgl_readErrorAtPresent = false
+      QGL_SetError(gl.getError())
+    }
     QGL_ReapplyState()
   }
 
@@ -81377,7 +82732,31 @@
     }
   }
 
-  function QGL_BuildProgram(key, env0, env1, alphaFunc, clip) {
+  // The states the renderer draws the game data with, menus included: the
+  // texture of a stage (unit 0 is always GL_MODULATE), with a lightmap
+  // (GL_MODULATE) or an added texture (GL_ADD) on unit 1, and the alpha test
+  // GE80 of grates and banners. QGL_StartEarlyPrograms starts them as they
+  // are and with clip plane 0 (the views through a portal): their compile and
+  // link, about 50 ms each when the browser does not have them in its cache,
+  // are done in the GPU process while the game starts, not in the first frame
+  // that draws with them. The programs of other states are still started when
+  // they are first drawn.
+  var QGL_EARLY_PROGRAMS = [
+    [QGL_ENV_MODULATE, QGL_ENV_OFF, 0],
+    [QGL_ENV_MODULATE, QGL_ENV_MODULATE, 0],
+    [QGL_ENV_MODULATE, QGL_ENV_ADD, 0],
+    [QGL_ENV_MODULATE, QGL_ENV_OFF, GL_GEQUAL],
+  ]
+
+  function QGL_ProgramKey(env0, env1, alphaFunc, clip) {
+    return (
+      env0 + env1 * 8 + (alphaFunc ? alphaFunc - GL_NEVER + 1 : 0) * 64 + clip * 1024
+    )
+  }
+
+  // Compiles and links the program of a state without waiting for the result:
+  // QGL_FinishProgram reads it
+  function QGL_StartProgram(env0, env1, alphaFunc, clip) {
     var gl = qgl_gl
     var p = new qgl_program_t()
     var vs
@@ -81425,23 +82804,84 @@
       "  gl_FragColor = c;\n" +
       "}\n"
 
-    p.program = QGL_LinkProgram(vs, fs)
-    p.u_mv = gl.getUniformLocation(p.program, "u_mv")
-    p.u_proj = gl.getUniformLocation(p.program, "u_proj")
-    p.u_alphaRef = alphaFunc ? gl.getUniformLocation(p.program, "u_alphaRef") : null
-    p.u_clip = clip ? gl.getUniformLocation(p.program, "u_clip") : null
+    p.program = gl.createProgram()
+    p.vs = QGL_CompileShader(gl.VERTEX_SHADER, vs)
+    p.fs = QGL_CompileShader(gl.FRAGMENT_SHADER, fs)
+    QGL_StartLink(p.program, p.vs, p.fs)
+    p.pending = true
+    p.alphaFunc = alphaFunc
+    p.clip = clip
     p.usesTc0 = env0 !== QGL_ENV_OFF
     p.usesTc1 = env1 !== QGL_ENV_OFF
+    qgl_programs[QGL_ProgramKey(env0, env1, alphaFunc, clip)] = p
+    qgl_pendingPrograms = qgl_pendingPrograms + 1
+    return p
+  }
+
+  // Reads the link of a program and sets the uniforms that never change
+  function QGL_FinishProgram(p) {
+    var gl = qgl_gl
+
+    QGL_ReadLink(p)
+    qgl_pendingPrograms = qgl_pendingPrograms - 1
+    p.u_mv = gl.getUniformLocation(p.program, "u_mv")
+    p.u_proj = gl.getUniformLocation(p.program, "u_proj")
+    p.u_alphaRef = p.alphaFunc
+      ? gl.getUniformLocation(p.program, "u_alphaRef")
+      : null
+    p.u_clip = p.clip ? gl.getUniformLocation(p.program, "u_clip") : null
     gl.useProgram(p.program)
-    if (env0) {
+    if (p.usesTc0) {
       gl.uniform1i(gl.getUniformLocation(p.program, "u_tex0"), 0)
     }
-    if (env1) {
+    if (p.usesTc1) {
       gl.uniform1i(gl.getUniformLocation(p.program, "u_tex1"), 1)
     }
     qgl_currentProgram = p
-    qgl_programs[key] = p
-    return p
+  }
+
+  function QGL_StartEarlyPrograms() {
+    var clip
+    var i
+    var e
+
+    for (clip = 0; clip < 2; clip++) {
+      for (i = 0; i < QGL_EARLY_PROGRAMS.length; i++) {
+        e = QGL_EARLY_PROGRAMS[i]
+        QGL_StartProgram(e[0], e[1], e[2], clip)
+      }
+    }
+    // sends them to the GPU process now, not at the next query
+    qgl_gl.flush()
+  }
+
+  // With KHR_parallel_shader_compile, QGL_Present reads a program whose link
+  // is done (asking does not wait), one at the end of each frame, so that the
+  // first frame that draws with it has nothing to wait for. Not at the end of
+  // a frame that drew with a program read for it: the GPU process may still
+  // prepare that draw (a new program), and reading would wait for it.
+  function QGL_FinishLinkedPrograms() {
+    var gl = qgl_gl
+    var drawn = qgl_newProgramDrawn
+    var k
+    var p
+
+    qgl_newProgramDrawn = false
+    if (drawn || !qgl_pendingPrograms || !qgl_extParallel) {
+      return
+    }
+    for (k in qgl_programs) {
+      if (Object.prototype.hasOwnProperty.call(qgl_programs, k)) {
+        p = qgl_programs[k]
+        if (
+          p.pending &&
+          gl.getProgramParameter(p.program, qgl_extParallel.COMPLETION_STATUS_KHR)
+        ) {
+          QGL_FinishProgram(p)
+          return
+        }
+      }
+    }
   }
 
   // Selects the program of the current state and updates its uniforms
@@ -81452,12 +82892,14 @@
     var env1 = QGL_UnitEnv(st.units[1])
     var alphaFunc = st.alphaTest && st.alphaFunc !== GL_ALWAYS ? st.alphaFunc : 0
     var clip = st.clipPlane0 ? 1 : 0
-    var key =
-      env0 + env1 * 8 + (alphaFunc ? alphaFunc - GL_NEVER + 1 : 0) * 64 + clip * 1024
-    var p = qgl_programs[key]
+    var p = qgl_programs[QGL_ProgramKey(env0, env1, alphaFunc, clip)]
 
     if (!p) {
-      p = QGL_BuildProgram(key, env0, env1, alphaFunc, clip)
+      p = QGL_StartProgram(env0, env1, alphaFunc, clip)
+    }
+    if (p.pending) {
+      QGL_FinishProgram(p)
+      qgl_newProgramDrawn = true
     } else if (p !== qgl_currentProgram) {
       gl.useProgram(p.program)
       qgl_currentProgram = p
@@ -82899,6 +84341,18 @@
       qgl_pixels = new Uint8Array(n * dstComps)
     }
     dst = qgl_pixels
+    // RGBA to RGB, the conversion of the opaque images of Upload32 (most
+    // of them), has a loop of its own, without the switch for each pixel
+    if (srcComps === 4 && dstComps === 3) {
+      s = o
+      for (i = 0; i < n * 3; i = i + 3) {
+        dst[i] = pixels[s]
+        dst[i + 1] = pixels[s + 1]
+        dst[i + 2] = pixels[s + 2]
+        s = s + 4
+      }
+      return dst.subarray(0, n * dstComps)
+    }
     for (i = 0; i < n; i++) {
       s = o + i * srcComps
       switch (dstComps) {
@@ -83118,6 +84572,18 @@
     return qgl_gl.getError()
   }
 
+  // JS: qglGetError for GL_CheckErrors, which ignores the result (with
+  // r_ignoreGLErrors): reading the errors of WebGL waits for the GPU process
+  // to run every command sent before, so this returns the errors found so
+  // far, and QGL_Present reads the errors of WebGL at the end of the frame.
+  // A WebGL error stays for the next qglGetError, like the error flags of GL.
+  function QGL_GetErrorAtPresent() {
+    var err = qgl_error
+    qgl_error = GL_NO_ERROR
+    qgl_readErrorAtPresent = true
+    return err
+  }
+
   function qglGetString(name) {
     var gl = qgl_gl
     switch (name) {
@@ -83218,10 +84684,12 @@
       )
     }
     QGL_BeginInternalDraw(qgl_depthFbo, width, height)
-    gl.useProgram(qgl_depthProgram)
-    gl.uniform2f(gl.getUniformLocation(qgl_depthProgram, "u_origin"), x, y)
+    if (QGL_UseInternalProgram(qgl_depthProgram)) {
+      gl.uniform1i(gl.getUniformLocation(qgl_depthProgram.program, "u_depth"), 0)
+    }
+    gl.uniform2f(gl.getUniformLocation(qgl_depthProgram.program, "u_origin"), x, y)
     gl.uniform2f(
-      gl.getUniformLocation(qgl_depthProgram, "u_invSize"),
+      gl.getUniformLocation(qgl_depthProgram.program, "u_invSize"),
       1 / qgl_fboWidth,
       1 / qgl_fboHeight
     )
@@ -85806,20 +87274,36 @@
   var MIN_GET_BITS = 32 - 7 // BIT_BUF_SIZE-7
 
   // Load up the bit buffer to a depth of at least nbits.
-  // JS: works on cinfo->entropy directly and never suspends
+  // JS: works on cinfo->entropy directly and never suspends. Like C, it
+  // copies the source pointer to locals (next_input_byte, bytes_in_buffer)
+  // and stores them back when it is done or calls fill_input_buffer.
   function jpeg_fill_bit_buffer(cinfo, nbits) {
     var entropy = cinfo.entropy
+    var src = cinfo.src
     var get_buffer = entropy.get_buffer
     var bits_left = entropy.bits_left
     var c
     var no_more_bytes = false
+    var buffer = src.buffer
+    var next_input_byte = src.next_input_byte
+    var bytes_in_buffer = src.bytes_in_buffer
 
     // Attempt to load at least MIN_GET_BITS bits into get_buffer.
     if (cinfo.unread_marker === 0) {
       // cannot advance past a marker
       while (bits_left < MIN_GET_BITS) {
         // Attempt to read a byte
-        c = INPUT_BYTE(cinfo)
+        if (bytes_in_buffer === 0) {
+          src.next_input_byte = next_input_byte
+          src.bytes_in_buffer = bytes_in_buffer
+          src.fill_input_buffer(cinfo)
+          buffer = src.buffer
+          next_input_byte = src.next_input_byte
+          bytes_in_buffer = src.bytes_in_buffer
+        }
+        bytes_in_buffer = bytes_in_buffer - 1
+        c = buffer[next_input_byte]
+        next_input_byte = next_input_byte + 1
 
         // If it's 0xFF, check and discard stuffed zero byte
         if (c === 0xff) {
@@ -85828,7 +87312,17 @@
           // accept multiple FF's followed by a 0 as meaning a single FF data
           // byte.  This data pattern is not valid according to the standard.
           do {
-            c = INPUT_BYTE(cinfo)
+            if (bytes_in_buffer === 0) {
+              src.next_input_byte = next_input_byte
+              src.bytes_in_buffer = bytes_in_buffer
+              src.fill_input_buffer(cinfo)
+              buffer = src.buffer
+              next_input_byte = src.next_input_byte
+              bytes_in_buffer = src.bytes_in_buffer
+            }
+            bytes_in_buffer = bytes_in_buffer - 1
+            c = buffer[next_input_byte]
+            next_input_byte = next_input_byte + 1
           } while (c === 0xff)
 
           if (c === 0) {
@@ -85872,6 +87366,8 @@
     }
 
     // Unload the local registers
+    src.next_input_byte = next_input_byte
+    src.bytes_in_buffer = bytes_in_buffer
     entropy.get_buffer = get_buffer
     entropy.bits_left = bits_left
   }
@@ -86320,6 +87816,14 @@
   // Decode one MCU's worth of Huffman-compressed coefficients,
   // full-size blocks.
   // JS: decode_mcu_sub (lim_Se != 63, the SmartScale block sizes) is left out
+  // JS: like C, the bit buffer is kept in the locals get_buffer and bits_left
+  // (BITREAD_STATE_VARS), loaded from the entropy decoder at the start of the
+  // MCU and saved at its end. They are saved before and loaded after each call
+  // that works on the entropy decoder: jpeg_fill_bit_buffer, and HUFF_DECODE for
+  // its cases that refill or read a code longer than HUFF_LOOKAHEAD bits (the
+  // slowlabel of the C macro); its common case is written out here, as the C
+  // macro is. BIT_MASK(s) is (1 << s) - 1, the AVOID_TABLES form of C (the same
+  // values as bmask[s] for the s of 1 to 15 used here).
   function decode_mcu(cinfo, MCU_coef, MCU_ofs) {
     var entropy = cinfo.entropy
     var blkn
@@ -86331,6 +87835,10 @@
     var r
     var coef_limit
     var ci
+    var get_buffer
+    var bits_left
+    var nb
+    var look
 
     // Process restart marker if needed; may have to suspend
     if (cinfo.restart_interval) {
@@ -86342,6 +87850,10 @@
     // If we've run out of data, just leave the MCU set to zeroes.
     // This way, we return uniform gray for the remainder of the segment.
     if (!entropy.insufficient_data) {
+      // Load up working state
+      get_buffer = entropy.get_buffer
+      bits_left = entropy.bits_left
+
       // Outer loop handles each block in the MCU
 
       for (blkn = 0; blkn < cinfo.blocks_in_MCU; blkn++) {
@@ -86352,7 +87864,22 @@
 
         // Section F.2.2.1: decode the DC coefficient difference
         htbl = entropy.dc_cur_tbls[blkn]
-        s = HUFF_DECODE(cinfo, htbl)
+        // HUFF_DECODE(s, br_state, htbl, return FALSE, label1)
+        nb = 0
+        if (bits_left >= HUFF_LOOKAHEAD) {
+          look = (get_buffer >> (bits_left - HUFF_LOOKAHEAD)) & 0xff
+          nb = htbl.look_nbits[look]
+        }
+        if (nb !== 0) {
+          bits_left = bits_left - nb
+          s = htbl.look_sym[look]
+        } else {
+          entropy.get_buffer = get_buffer
+          entropy.bits_left = bits_left
+          s = HUFF_DECODE(cinfo, htbl)
+          get_buffer = entropy.get_buffer
+          bits_left = entropy.bits_left
+        }
 
         htbl = entropy.ac_cur_tbls[blkn]
         k = 1
@@ -86361,9 +87888,19 @@
         if (coef_limit) {
           // Convert DC difference to actual value, update last_dc_val
           if (s) {
-            CHECK_BIT_BUFFER(cinfo, s)
-            r = GET_BITS(entropy, s)
-            s = HUFF_EXTEND(r, s)
+            // CHECK_BIT_BUFFER(br_state, s, return FALSE)
+            if (bits_left < s) {
+              entropy.get_buffer = get_buffer
+              entropy.bits_left = bits_left
+              jpeg_fill_bit_buffer(cinfo, s)
+              get_buffer = entropy.get_buffer
+              bits_left = entropy.bits_left
+            }
+            // r = GET_BITS(s)
+            bits_left = bits_left - s
+            r = (get_buffer >> bits_left) & ((1 << s) - 1)
+            // s = HUFF_EXTEND(r, s)
+            s = r <= (1 << (s - 1)) - 1 ? r - ((1 << s) - 1) : r
           }
           ci = cinfo.MCU_membership[blkn]
           s = (s + entropy.last_dc_val[ci]) | 0
@@ -86374,16 +87911,41 @@
           // Section F.2.2.2: decode the AC coefficients
           // Since zeroes are skipped, output area must be cleared beforehand
           for (; k < coef_limit; k++) {
-            s = HUFF_DECODE(cinfo, htbl)
+            // HUFF_DECODE(s, br_state, htbl, return FALSE, label2)
+            nb = 0
+            if (bits_left >= HUFF_LOOKAHEAD) {
+              look = (get_buffer >> (bits_left - HUFF_LOOKAHEAD)) & 0xff
+              nb = htbl.look_nbits[look]
+            }
+            if (nb !== 0) {
+              bits_left = bits_left - nb
+              s = htbl.look_sym[look]
+            } else {
+              entropy.get_buffer = get_buffer
+              entropy.bits_left = bits_left
+              s = HUFF_DECODE(cinfo, htbl)
+              get_buffer = entropy.get_buffer
+              bits_left = entropy.bits_left
+            }
 
             r = s >> 4
             s = s & 15
 
             if (s) {
               k = k + r
-              CHECK_BIT_BUFFER(cinfo, s)
-              r = GET_BITS(entropy, s)
-              s = HUFF_EXTEND(r, s)
+              // CHECK_BIT_BUFFER(br_state, s, return FALSE)
+              if (bits_left < s) {
+                entropy.get_buffer = get_buffer
+                entropy.bits_left = bits_left
+                jpeg_fill_bit_buffer(cinfo, s)
+                get_buffer = entropy.get_buffer
+                bits_left = entropy.bits_left
+              }
+              // r = GET_BITS(s)
+              bits_left = bits_left - s
+              r = (get_buffer >> bits_left) & ((1 << s) - 1)
+              // s = HUFF_EXTEND(r, s)
+              s = r <= (1 << (s - 1)) - 1 ? r - ((1 << s) - 1) : r
               // Output coefficient in natural (dezigzagged) order.
               // Note: the extra entries in jpeg_natural_order[] will save us
               // if k >= DCTSIZE2, which could happen if the data is corrupted.
@@ -86398,23 +87960,54 @@
           }
         } else {
           if (s) {
-            CHECK_BIT_BUFFER(cinfo, s)
-            DROP_BITS(entropy, s)
+            // CHECK_BIT_BUFFER(br_state, s, return FALSE)
+            if (bits_left < s) {
+              entropy.get_buffer = get_buffer
+              entropy.bits_left = bits_left
+              jpeg_fill_bit_buffer(cinfo, s)
+              get_buffer = entropy.get_buffer
+              bits_left = entropy.bits_left
+            }
+            // DROP_BITS(s)
+            bits_left = bits_left - s
           }
         }
 
         // Section F.2.2.2: decode the AC coefficients
         // In this path we just discard the values
         for (; k < DCTSIZE2; k++) {
-          s = HUFF_DECODE(cinfo, htbl)
+          // HUFF_DECODE(s, br_state, htbl, return FALSE, label3)
+          nb = 0
+          if (bits_left >= HUFF_LOOKAHEAD) {
+            look = (get_buffer >> (bits_left - HUFF_LOOKAHEAD)) & 0xff
+            nb = htbl.look_nbits[look]
+          }
+          if (nb !== 0) {
+            bits_left = bits_left - nb
+            s = htbl.look_sym[look]
+          } else {
+            entropy.get_buffer = get_buffer
+            entropy.bits_left = bits_left
+            s = HUFF_DECODE(cinfo, htbl)
+            get_buffer = entropy.get_buffer
+            bits_left = entropy.bits_left
+          }
 
           r = s >> 4
           s = s & 15
 
           if (s) {
             k = k + r
-            CHECK_BIT_BUFFER(cinfo, s)
-            DROP_BITS(entropy, s)
+            // CHECK_BIT_BUFFER(br_state, s, return FALSE)
+            if (bits_left < s) {
+              entropy.get_buffer = get_buffer
+              entropy.bits_left = bits_left
+              jpeg_fill_bit_buffer(cinfo, s)
+              get_buffer = entropy.get_buffer
+              bits_left = entropy.bits_left
+            }
+            // DROP_BITS(s)
+            bits_left = bits_left - s
           } else {
             if (r !== 15) {
               break
@@ -86423,6 +88016,10 @@
           }
         }
       }
+
+      // Completed MCU, so update state
+      entropy.get_buffer = get_buffer
+      entropy.bits_left = bits_left
     }
 
     // Account for restart interval if using restarts
@@ -87741,7 +89338,10 @@
   // Perform dequantization and inverse DCT on one block of coefficients.
   // JS: the inverse_DCT functions get the block as coef_block[coef_ofs] and
   // write the output block at output_buf[output_ofs] with rows of
-  // output_stride samples (C: output_buf[row] + output_col)
+  // output_stride samples (C: output_buf[row] + output_col). Like C, this one
+  // and jpeg_idct_16x16 (the two that 2x2 luma sampling uses) have their two
+  // passes written out, with the arrays in locals; inptr, quantptr, wsptr and
+  // outptr are offsets.
   function jpeg_idct_islow(
     cinfo,
     compptr,
@@ -87751,23 +89351,244 @@
     output_ofs,
     output_stride
   ) {
+    var tmp0
+    var tmp1
+    var tmp2
+    var tmp3
+    var tmp10
+    var tmp11
+    var tmp12
+    var tmp13
+    var z1
+    var z2
+    var z3
+    var inptr
+    var quantptr
+    var wsptr
+    var outptr
+    var out = output_buf
+    var range_limit = cinfo.sample_range_limit
+    var rl = cinfo.sample_range_limit_base - RANGE_SUBSET
     var ctr
-
-    idct_setup(cinfo, compptr, coef_block, output_buf)
+    var dcval
+    var ws = idct_workspace
+    var q = compptr.dct_table
 
     // Pass 1: process columns from input, store into work array.
+    // Note results are scaled up by sqrt(8) compared to a true IDCT;
+    // furthermore, we scale the results by 2**PASS1_BITS.
+
     for (ctr = 0; ctr < DCTSIZE; ctr++) {
-      idct_pass1_8(coef_ofs + ctr, ctr, ctr)
+      inptr = coef_ofs + ctr
+      quantptr = ctr
+      wsptr = ctr
+
+      // Due to quantization, we will usually find that many of the input
+      // coefficients are zero, especially the AC terms.  We can exploit this
+      // by short-circuiting the IDCT calculation for any column in which all
+      // the AC terms are zero.  In that case each output is equal to the
+      // DC coefficient (with scale factor as needed).
+      // With typical images and quantization tables, half or more of the
+      // column DCT calculations can be simplified this way.
+
+      if (
+        coef_block[inptr + DCTSIZE * 1] === 0 &&
+        coef_block[inptr + DCTSIZE * 2] === 0 &&
+        coef_block[inptr + DCTSIZE * 3] === 0 &&
+        coef_block[inptr + DCTSIZE * 4] === 0 &&
+        coef_block[inptr + DCTSIZE * 5] === 0 &&
+        coef_block[inptr + DCTSIZE * 6] === 0 &&
+        coef_block[inptr + DCTSIZE * 7] === 0
+      ) {
+        // AC terms all zero
+        dcval =
+          (coef_block[inptr + DCTSIZE * 0] * q[quantptr + DCTSIZE * 0]) << PASS1_BITS
+
+        ws[wsptr + DCTSIZE * 0] = dcval
+        ws[wsptr + DCTSIZE * 1] = dcval
+        ws[wsptr + DCTSIZE * 2] = dcval
+        ws[wsptr + DCTSIZE * 3] = dcval
+        ws[wsptr + DCTSIZE * 4] = dcval
+        ws[wsptr + DCTSIZE * 5] = dcval
+        ws[wsptr + DCTSIZE * 6] = dcval
+        ws[wsptr + DCTSIZE * 7] = dcval
+        continue
+      }
+
+      // Even part: reverse the even part of the forward DCT.
+      // The rotator is c(-6).
+
+      z2 = coef_block[inptr + DCTSIZE * 0] * q[quantptr + DCTSIZE * 0]
+      z3 = coef_block[inptr + DCTSIZE * 4] * q[quantptr + DCTSIZE * 4]
+      z2 = z2 * 8192 // << CONST_BITS
+      z3 = z3 * 8192
+      // Add fudge factor here for final descale.
+      z2 = z2 + (1 << (CONST_BITS - PASS1_BITS - 1))
+
+      tmp0 = z2 + z3
+      tmp1 = z2 - z3
+
+      z2 = coef_block[inptr + DCTSIZE * 2] * q[quantptr + DCTSIZE * 2]
+      z3 = coef_block[inptr + DCTSIZE * 6] * q[quantptr + DCTSIZE * 6]
+
+      z1 = (z2 + z3) * FIX_0_541196100 // c6
+      tmp2 = z1 + z2 * FIX_0_765366865 // c2-c6
+      tmp3 = z1 - z3 * FIX_1_847759065 // c2+c6
+
+      tmp10 = tmp0 + tmp2
+      tmp13 = tmp0 - tmp2
+      tmp11 = tmp1 + tmp3
+      tmp12 = tmp1 - tmp3
+
+      // Odd part per figure 8; the matrix is unitary and hence its
+      // transpose is its inverse.  i0..i3 are y7,y5,y3,y1 respectively.
+
+      tmp0 = coef_block[inptr + DCTSIZE * 7] * q[quantptr + DCTSIZE * 7]
+      tmp1 = coef_block[inptr + DCTSIZE * 5] * q[quantptr + DCTSIZE * 5]
+      tmp2 = coef_block[inptr + DCTSIZE * 3] * q[quantptr + DCTSIZE * 3]
+      tmp3 = coef_block[inptr + DCTSIZE * 1] * q[quantptr + DCTSIZE * 1]
+
+      z2 = tmp0 + tmp2
+      z3 = tmp1 + tmp3
+
+      z1 = (z2 + z3) * FIX_1_175875602 //  c3
+      z2 = z2 * -FIX_1_961570560 // -c3-c5
+      z3 = z3 * -FIX_0_390180644 // -c3+c5
+      z2 = z2 + z1
+      z3 = z3 + z1
+
+      z1 = (tmp0 + tmp3) * -FIX_0_899976223 // -c3+c7
+      tmp0 = tmp0 * FIX_0_298631336 // -c1+c3+c5-c7
+      tmp3 = tmp3 * FIX_1_501321110 //  c1+c3-c5-c7
+      tmp0 = tmp0 + z1 + z2
+      tmp3 = tmp3 + z1 + z3
+
+      z1 = (tmp1 + tmp2) * -FIX_2_562915447 // -c1-c3
+      tmp1 = tmp1 * FIX_2_053119869 //  c1+c3-c5+c7
+      tmp2 = tmp2 * FIX_3_072711026 //  c1+c3+c5-c7
+      tmp1 = tmp1 + z1 + z3
+      tmp2 = tmp2 + z1 + z2
+
+      // Final output stage: inputs are tmp10..tmp13, tmp0..tmp3
+
+      ws[wsptr + DCTSIZE * 0] = idct_descale_pass1(tmp10 + tmp3)
+      ws[wsptr + DCTSIZE * 7] = idct_descale_pass1(tmp10 - tmp3)
+      ws[wsptr + DCTSIZE * 1] = idct_descale_pass1(tmp11 + tmp2)
+      ws[wsptr + DCTSIZE * 6] = idct_descale_pass1(tmp11 - tmp2)
+      ws[wsptr + DCTSIZE * 2] = idct_descale_pass1(tmp12 + tmp1)
+      ws[wsptr + DCTSIZE * 5] = idct_descale_pass1(tmp12 - tmp1)
+      ws[wsptr + DCTSIZE * 3] = idct_descale_pass1(tmp13 + tmp0)
+      ws[wsptr + DCTSIZE * 4] = idct_descale_pass1(tmp13 - tmp0)
     }
 
     // Pass 2: process rows from work array, store into output array.
+    // Note that we must descale the results by a factor of 8 == 2**3,
+    // and also undo the PASS1_BITS scaling.
+
     for (ctr = 0; ctr < DCTSIZE; ctr++) {
-      idct_pass2_8(ctr * DCTSIZE, output_ofs + ctr * output_stride, true)
+      wsptr = ctr * DCTSIZE
+      outptr = output_ofs + ctr * output_stride
+
+      // Add range center and fudge factor for final descale and range-limit.
+      z2 =
+        ws[wsptr + 0] +
+        ((RANGE_CENTER << (PASS1_BITS + 3)) + (1 << (PASS1_BITS + 2)))
+
+      // Rows of zeroes can be exploited in the same way as we did with columns.
+      // However, the column calculation has created many nonzero AC terms, so
+      // the simplification applies less often (typically 5% to 10% of the time).
+      // On machines with very fast multiplication, it's possible that the
+      // test takes more time than it's worth.  In that case this section
+      // may be commented out.
+
+      if (
+        ws[wsptr + 1] === 0 &&
+        ws[wsptr + 2] === 0 &&
+        ws[wsptr + 3] === 0 &&
+        ws[wsptr + 4] === 0 &&
+        ws[wsptr + 5] === 0 &&
+        ws[wsptr + 6] === 0 &&
+        ws[wsptr + 7] === 0
+      ) {
+        // AC terms all zero
+        dcval = range_limit[rl + ((z2 >> 5) & RANGE_MASK)]
+
+        out[outptr + 0] = dcval
+        out[outptr + 1] = dcval
+        out[outptr + 2] = dcval
+        out[outptr + 3] = dcval
+        out[outptr + 4] = dcval
+        out[outptr + 5] = dcval
+        out[outptr + 6] = dcval
+        out[outptr + 7] = dcval
+        continue
+      }
+
+      // Even part: reverse the even part of the forward DCT.
+      // The rotator is c(-6).
+
+      z3 = ws[wsptr + 4]
+
+      tmp0 = (z2 + z3) * 8192 // << CONST_BITS
+      tmp1 = (z2 - z3) * 8192
+
+      z2 = ws[wsptr + 2]
+      z3 = ws[wsptr + 6]
+
+      z1 = (z2 + z3) * FIX_0_541196100 // c6
+      tmp2 = z1 + z2 * FIX_0_765366865 // c2-c6
+      tmp3 = z1 - z3 * FIX_1_847759065 // c2+c6
+
+      tmp10 = tmp0 + tmp2
+      tmp13 = tmp0 - tmp2
+      tmp11 = tmp1 + tmp3
+      tmp12 = tmp1 - tmp3
+
+      // Odd part per figure 8; the matrix is unitary and hence its
+      // transpose is its inverse.  i0..i3 are y7,y5,y3,y1 respectively.
+
+      tmp0 = ws[wsptr + 7]
+      tmp1 = ws[wsptr + 5]
+      tmp2 = ws[wsptr + 3]
+      tmp3 = ws[wsptr + 1]
+
+      z2 = tmp0 + tmp2
+      z3 = tmp1 + tmp3
+
+      z1 = (z2 + z3) * FIX_1_175875602 //  c3
+      z2 = z2 * -FIX_1_961570560 // -c3-c5
+      z3 = z3 * -FIX_0_390180644 // -c3+c5
+      z2 = z2 + z1
+      z3 = z3 + z1
+
+      z1 = (tmp0 + tmp3) * -FIX_0_899976223 // -c3+c7
+      tmp0 = tmp0 * FIX_0_298631336 // -c1+c3+c5-c7
+      tmp3 = tmp3 * FIX_1_501321110 //  c1+c3-c5-c7
+      tmp0 = tmp0 + z1 + z2
+      tmp3 = tmp3 + z1 + z3
+
+      z1 = (tmp1 + tmp2) * -FIX_2_562915447 // -c1-c3
+      tmp1 = tmp1 * FIX_2_053119869 //  c1+c3-c5+c7
+      tmp2 = tmp2 * FIX_3_072711026 //  c1+c3+c5-c7
+      tmp1 = tmp1 + z1 + z3
+      tmp2 = tmp2 + z1 + z2
+
+      // Final output stage: inputs are tmp10..tmp13, tmp0..tmp3
+
+      out[outptr + 0] = range_limit[rl + (((tmp10 + tmp3) >> 18) & RANGE_MASK)]
+      out[outptr + 7] = range_limit[rl + (((tmp10 - tmp3) >> 18) & RANGE_MASK)]
+      out[outptr + 1] = range_limit[rl + (((tmp11 + tmp2) >> 18) & RANGE_MASK)]
+      out[outptr + 6] = range_limit[rl + (((tmp11 - tmp2) >> 18) & RANGE_MASK)]
+      out[outptr + 2] = range_limit[rl + (((tmp12 + tmp1) >> 18) & RANGE_MASK)]
+      out[outptr + 5] = range_limit[rl + (((tmp12 - tmp1) >> 18) & RANGE_MASK)]
+      out[outptr + 3] = range_limit[rl + (((tmp13 + tmp0) >> 18) & RANGE_MASK)]
+      out[outptr + 4] = range_limit[rl + (((tmp13 - tmp0) >> 18) & RANGE_MASK)]
     }
   }
 
   // Perform dequantization and inverse DCT on one block of coefficients,
   // producing a 16x16 output block.
+  // JS: the two passes are written out, like jpeg_idct_islow
   function jpeg_idct_16x16(
     cinfo,
     compptr,
@@ -87777,18 +89598,282 @@
     output_ofs,
     output_stride
   ) {
+    var tmp0
+    var tmp1
+    var tmp2
+    var tmp3
+    var tmp10
+    var tmp11
+    var tmp12
+    var tmp13
+    var tmp20
+    var tmp21
+    var tmp22
+    var tmp23
+    var tmp24
+    var tmp25
+    var tmp26
+    var tmp27
+    var z1
+    var z2
+    var z3
+    var z4
+    var inptr
+    var quantptr
+    var wsptr
+    var outptr
+    var out = output_buf
+    var range_limit = cinfo.sample_range_limit
+    var rl = cinfo.sample_range_limit_base - RANGE_SUBSET
     var ctr
-
-    idct_setup(cinfo, compptr, coef_block, output_buf)
+    var i
+    var dcval
+    var ws = idct_workspace
+    var q = compptr.dct_table
 
     // Pass 1: process columns from input, store into work array.
+
     for (ctr = 0; ctr < 8; ctr++) {
-      idct_pass1_16(coef_ofs + ctr, ctr, ctr)
+      inptr = coef_ofs + ctr
+      quantptr = ctr
+      wsptr = ctr
+
+      // JS: a column whose AC terms are all zero gives 16 outputs equal to
+      // the DC term scaled up by 2**PASS1_BITS, the shortcut of
+      // jpeg_idct_islow, which the C of this IDCT does not have. The values
+      // are the same: the even part gives (dc << CONST_BITS) plus the fudge
+      // factor, which descales to dc << PASS1_BITS, and the odd part gives 0.
+      // Most columns of the chroma blocks are so.
+      if (
+        coef_block[inptr + DCTSIZE * 1] === 0 &&
+        coef_block[inptr + DCTSIZE * 2] === 0 &&
+        coef_block[inptr + DCTSIZE * 3] === 0 &&
+        coef_block[inptr + DCTSIZE * 4] === 0 &&
+        coef_block[inptr + DCTSIZE * 5] === 0 &&
+        coef_block[inptr + DCTSIZE * 6] === 0 &&
+        coef_block[inptr + DCTSIZE * 7] === 0
+      ) {
+        dcval =
+          (coef_block[inptr + DCTSIZE * 0] * q[quantptr + DCTSIZE * 0]) << PASS1_BITS
+
+        for (i = 0; i < 16; i++) {
+          ws[wsptr + 8 * i] = dcval
+        }
+        continue
+      }
+
+      // Even part
+
+      tmp0 = coef_block[inptr + DCTSIZE * 0] * q[quantptr + DCTSIZE * 0]
+      tmp0 = tmp0 * 8192 // << CONST_BITS
+      // Add fudge factor here for final descale.
+      tmp0 = tmp0 + (1 << (CONST_BITS - PASS1_BITS - 1))
+
+      z1 = coef_block[inptr + DCTSIZE * 4] * q[quantptr + DCTSIZE * 4]
+      tmp1 = z1 * FIX_1_306562965 // c4[16] = c2[8]
+      tmp2 = z1 * FIX_0_541196100 // c12[16] = c6[8]
+
+      tmp10 = tmp0 + tmp1
+      tmp11 = tmp0 - tmp1
+      tmp12 = tmp0 + tmp2
+      tmp13 = tmp0 - tmp2
+
+      z1 = coef_block[inptr + DCTSIZE * 2] * q[quantptr + DCTSIZE * 2]
+      z2 = coef_block[inptr + DCTSIZE * 6] * q[quantptr + DCTSIZE * 6]
+      z3 = z1 - z2
+      z4 = z3 * FIX_0_275899379 // c14[16] = c7[8]
+      z3 = z3 * FIX_1_387039845 // c2[16] = c1[8]
+
+      tmp0 = z3 + z2 * FIX_2_562915447 // (c6+c2)[16] = (c3+c1)[8]
+      tmp1 = z4 + z1 * FIX_0_899976223 // (c6-c14)[16] = (c3-c7)[8]
+      tmp2 = z3 - z1 * FIX_0_601344887 // (c2-c10)[16] = (c1-c5)[8]
+      tmp3 = z4 - z2 * FIX_0_509795579 // (c10-c14)[16] = (c5-c7)[8]
+
+      tmp20 = tmp10 + tmp0
+      tmp27 = tmp10 - tmp0
+      tmp21 = tmp12 + tmp1
+      tmp26 = tmp12 - tmp1
+      tmp22 = tmp13 + tmp2
+      tmp25 = tmp13 - tmp2
+      tmp23 = tmp11 + tmp3
+      tmp24 = tmp11 - tmp3
+
+      // Odd part
+
+      z1 = coef_block[inptr + DCTSIZE * 1] * q[quantptr + DCTSIZE * 1]
+      z2 = coef_block[inptr + DCTSIZE * 3] * q[quantptr + DCTSIZE * 3]
+      z3 = coef_block[inptr + DCTSIZE * 5] * q[quantptr + DCTSIZE * 5]
+      z4 = coef_block[inptr + DCTSIZE * 7] * q[quantptr + DCTSIZE * 7]
+
+      tmp11 = z1 + z3
+
+      tmp1 = (z1 + z2) * FIX_1_353318001 // c3
+      tmp2 = tmp11 * FIX_1_247225013 // c5
+      tmp3 = (z1 + z4) * FIX_1_093201867 // c7
+      tmp10 = (z1 - z4) * FIX_0_897167586 // c9
+      tmp11 = tmp11 * FIX_0_666655658 // c11
+      tmp12 = (z1 - z2) * FIX_0_410524528 // c13
+      tmp0 = tmp1 + tmp2 + tmp3 - z1 * FIX_2_286341144 // c7+c5+c3-c1
+      tmp13 = tmp10 + tmp11 + tmp12 - z1 * FIX_1_835730603 // c9+c11+c13-c15
+      z1 = (z2 + z3) * FIX_0_138617169 // c15
+      tmp1 = tmp1 + z1 + z2 * FIX_0_071888074 // c9+c11-c3-c15
+      tmp2 = tmp2 + z1 - z3 * FIX_1_125726048 // c5+c7+c15-c3
+      z1 = (z3 - z2) * FIX_1_407403738 // c1
+      tmp11 = tmp11 + z1 - z3 * FIX_0_766367282 // c1+c11-c9-c13
+      tmp12 = tmp12 + z1 + z2 * FIX_1_971951411 // c1+c5+c13-c7
+      z2 = z2 + z4
+      z1 = z2 * -FIX_0_666655658 // -c11
+      tmp1 = tmp1 + z1
+      tmp3 = tmp3 + z1 + z4 * FIX_1_065388962 // c3+c11+c15-c7
+      z2 = z2 * -FIX_1_247225013 // -c5
+      tmp10 = tmp10 + z2 + z4 * FIX_3_141271809 // c1+c5+c9-c13
+      tmp12 = tmp12 + z2
+      z2 = (z3 + z4) * -FIX_1_353318001 // -c3
+      tmp2 = tmp2 + z2
+      tmp3 = tmp3 + z2
+      z2 = (z4 - z3) * FIX_0_410524528 // c13
+      tmp10 = tmp10 + z2
+      tmp11 = tmp11 + z2
+
+      // Final output stage
+
+      ws[wsptr + 8 * 0] = idct_descale_pass1(tmp20 + tmp0)
+      ws[wsptr + 8 * 15] = idct_descale_pass1(tmp20 - tmp0)
+      ws[wsptr + 8 * 1] = idct_descale_pass1(tmp21 + tmp1)
+      ws[wsptr + 8 * 14] = idct_descale_pass1(tmp21 - tmp1)
+      ws[wsptr + 8 * 2] = idct_descale_pass1(tmp22 + tmp2)
+      ws[wsptr + 8 * 13] = idct_descale_pass1(tmp22 - tmp2)
+      ws[wsptr + 8 * 3] = idct_descale_pass1(tmp23 + tmp3)
+      ws[wsptr + 8 * 12] = idct_descale_pass1(tmp23 - tmp3)
+      ws[wsptr + 8 * 4] = idct_descale_pass1(tmp24 + tmp10)
+      ws[wsptr + 8 * 11] = idct_descale_pass1(tmp24 - tmp10)
+      ws[wsptr + 8 * 5] = idct_descale_pass1(tmp25 + tmp11)
+      ws[wsptr + 8 * 10] = idct_descale_pass1(tmp25 - tmp11)
+      ws[wsptr + 8 * 6] = idct_descale_pass1(tmp26 + tmp12)
+      ws[wsptr + 8 * 9] = idct_descale_pass1(tmp26 - tmp12)
+      ws[wsptr + 8 * 7] = idct_descale_pass1(tmp27 + tmp13)
+      ws[wsptr + 8 * 8] = idct_descale_pass1(tmp27 - tmp13)
     }
 
     // Pass 2: process 16 rows from work array, store into output array.
+
     for (ctr = 0; ctr < 16; ctr++) {
-      idct_pass2_16(ctr * 8, output_ofs + ctr * output_stride)
+      wsptr = ctr * 8
+      outptr = output_ofs + ctr * output_stride
+
+      // Even part
+
+      // Add range center and fudge factor for final descale and range-limit.
+      tmp0 =
+        ws[wsptr + 0] +
+        ((RANGE_CENTER << (PASS1_BITS + 3)) + (1 << (PASS1_BITS + 2)))
+
+      // JS: likewise a row whose AC terms are all zero gives 16 equal outputs,
+      // as in jpeg_idct_islow (bits 18 to 27 of tmp0 << CONST_BITS, used by
+      // the range limit, are bits 5 to 14 of tmp0)
+      if (
+        ws[wsptr + 1] === 0 &&
+        ws[wsptr + 2] === 0 &&
+        ws[wsptr + 3] === 0 &&
+        ws[wsptr + 4] === 0 &&
+        ws[wsptr + 5] === 0 &&
+        ws[wsptr + 6] === 0 &&
+        ws[wsptr + 7] === 0
+      ) {
+        dcval = range_limit[rl + ((tmp0 >> 5) & RANGE_MASK)]
+
+        for (i = 0; i < 16; i++) {
+          out[outptr + i] = dcval
+        }
+        continue
+      }
+
+      tmp0 = tmp0 * 8192 // << CONST_BITS
+
+      z1 = ws[wsptr + 4]
+      tmp1 = z1 * FIX_1_306562965 // c4[16] = c2[8]
+      tmp2 = z1 * FIX_0_541196100 // c12[16] = c6[8]
+
+      tmp10 = tmp0 + tmp1
+      tmp11 = tmp0 - tmp1
+      tmp12 = tmp0 + tmp2
+      tmp13 = tmp0 - tmp2
+
+      z1 = ws[wsptr + 2]
+      z2 = ws[wsptr + 6]
+      z3 = z1 - z2
+      z4 = z3 * FIX_0_275899379 // c14[16] = c7[8]
+      z3 = z3 * FIX_1_387039845 // c2[16] = c1[8]
+
+      tmp0 = z3 + z2 * FIX_2_562915447 // (c6+c2)[16] = (c3+c1)[8]
+      tmp1 = z4 + z1 * FIX_0_899976223 // (c6-c14)[16] = (c3-c7)[8]
+      tmp2 = z3 - z1 * FIX_0_601344887 // (c2-c10)[16] = (c1-c5)[8]
+      tmp3 = z4 - z2 * FIX_0_509795579 // (c10-c14)[16] = (c5-c7)[8]
+
+      tmp20 = tmp10 + tmp0
+      tmp27 = tmp10 - tmp0
+      tmp21 = tmp12 + tmp1
+      tmp26 = tmp12 - tmp1
+      tmp22 = tmp13 + tmp2
+      tmp25 = tmp13 - tmp2
+      tmp23 = tmp11 + tmp3
+      tmp24 = tmp11 - tmp3
+
+      // Odd part
+
+      z1 = ws[wsptr + 1]
+      z2 = ws[wsptr + 3]
+      z3 = ws[wsptr + 5]
+      z4 = ws[wsptr + 7]
+
+      tmp11 = z1 + z3
+
+      tmp1 = (z1 + z2) * FIX_1_353318001 // c3
+      tmp2 = tmp11 * FIX_1_247225013 // c5
+      tmp3 = (z1 + z4) * FIX_1_093201867 // c7
+      tmp10 = (z1 - z4) * FIX_0_897167586 // c9
+      tmp11 = tmp11 * FIX_0_666655658 // c11
+      tmp12 = (z1 - z2) * FIX_0_410524528 // c13
+      tmp0 = tmp1 + tmp2 + tmp3 - z1 * FIX_2_286341144 // c7+c5+c3-c1
+      tmp13 = tmp10 + tmp11 + tmp12 - z1 * FIX_1_835730603 // c9+c11+c13-c15
+      z1 = (z2 + z3) * FIX_0_138617169 // c15
+      tmp1 = tmp1 + z1 + z2 * FIX_0_071888074 // c9+c11-c3-c15
+      tmp2 = tmp2 + z1 - z3 * FIX_1_125726048 // c5+c7+c15-c3
+      z1 = (z3 - z2) * FIX_1_407403738 // c1
+      tmp11 = tmp11 + z1 - z3 * FIX_0_766367282 // c1+c11-c9-c13
+      tmp12 = tmp12 + z1 + z2 * FIX_1_971951411 // c1+c5+c13-c7
+      z2 = z2 + z4
+      z1 = z2 * -FIX_0_666655658 // -c11
+      tmp1 = tmp1 + z1
+      tmp3 = tmp3 + z1 + z4 * FIX_1_065388962 // c3+c11+c15-c7
+      z2 = z2 * -FIX_1_247225013 // -c5
+      tmp10 = tmp10 + z2 + z4 * FIX_3_141271809 // c1+c5+c9-c13
+      tmp12 = tmp12 + z2
+      z2 = (z3 + z4) * -FIX_1_353318001 // -c3
+      tmp2 = tmp2 + z2
+      tmp3 = tmp3 + z2
+      z2 = (z4 - z3) * FIX_0_410524528 // c13
+      tmp10 = tmp10 + z2
+      tmp11 = tmp11 + z2
+
+      // Final output stage
+
+      out[outptr + 0] = range_limit[rl + (((tmp20 + tmp0) >> 18) & RANGE_MASK)]
+      out[outptr + 15] = range_limit[rl + (((tmp20 - tmp0) >> 18) & RANGE_MASK)]
+      out[outptr + 1] = range_limit[rl + (((tmp21 + tmp1) >> 18) & RANGE_MASK)]
+      out[outptr + 14] = range_limit[rl + (((tmp21 - tmp1) >> 18) & RANGE_MASK)]
+      out[outptr + 2] = range_limit[rl + (((tmp22 + tmp2) >> 18) & RANGE_MASK)]
+      out[outptr + 13] = range_limit[rl + (((tmp22 - tmp2) >> 18) & RANGE_MASK)]
+      out[outptr + 3] = range_limit[rl + (((tmp23 + tmp3) >> 18) & RANGE_MASK)]
+      out[outptr + 12] = range_limit[rl + (((tmp23 - tmp3) >> 18) & RANGE_MASK)]
+      out[outptr + 4] = range_limit[rl + (((tmp24 + tmp10) >> 18) & RANGE_MASK)]
+      out[outptr + 11] = range_limit[rl + (((tmp24 - tmp10) >> 18) & RANGE_MASK)]
+      out[outptr + 5] = range_limit[rl + (((tmp25 + tmp11) >> 18) & RANGE_MASK)]
+      out[outptr + 10] = range_limit[rl + (((tmp25 - tmp11) >> 18) & RANGE_MASK)]
+      out[outptr + 6] = range_limit[rl + (((tmp26 + tmp12) >> 18) & RANGE_MASK)]
+      out[outptr + 9] = range_limit[rl + (((tmp26 - tmp12) >> 18) & RANGE_MASK)]
+      out[outptr + 7] = range_limit[rl + (((tmp27 + tmp13) >> 18) & RANGE_MASK)]
+      out[outptr + 8] = range_limit[rl + (((tmp27 - tmp13) >> 18) & RANGE_MASK)]
     }
   }
 
@@ -87850,9 +89935,13 @@
    * jdsample.c
    */
 
-  // JS: my_upsampler. color_buf[ci] is one upsampled row of the component.
+  // JS: my_upsampler. color_buf[ci] and color_ofs[ci] are the array and the
+  // offset of one upsampled row of the component. Like the output pointer of
+  // fullsize_upsample in C, the row of a component that needs no horizontal
+  // expansion is its row in the sample plane, not a copy.
   function jpeg_upsampler() {
     this.color_buf = []
+    this.color_ofs = []
   }
 
   // Initialize upsampling.
@@ -87881,6 +89970,7 @@
     for (ci = 0; ci < cinfo.num_components; ci++) {
       compptr = cinfo.comp_info[ci]
       upsample.color_buf.push(null)
+      upsample.color_ofs.push(0)
       // Don't bother to upsample an uninteresting component.
       if (!compptr.component_needed) {
         continue
@@ -87908,9 +89998,11 @@
       } else {
         ERREXIT(cinfo, JERR_FRACT_SAMPLE_NOTIMPL)
       }
-      upsample.color_buf[ci] = new Uint8Array(
-        jround_up(cinfo.output_width, cinfo.max_h_samp_factor)
-      )
+      if (compptr.h_expand !== 1) {
+        upsample.color_buf[ci] = new Uint8Array(
+          jround_up(cinfo.output_width, cinfo.max_h_samp_factor)
+        )
+      }
     }
   }
 
@@ -87931,13 +90023,14 @@
       if (!compptr.component_needed) {
         continue
       }
-      outptr = upsample.color_buf[ci]
       plane = compptr.plane
       inptr = ((row / compptr.v_expand) | 0) * compptr.plane_stride
       h_expand = compptr.h_expand
       if (h_expand === 1) {
-        outptr.set(plane.subarray(inptr, inptr + cinfo.output_width))
+        upsample.color_buf[ci] = plane
+        upsample.color_ofs[ci] = inptr
       } else {
+        outptr = upsample.color_buf[ci]
         for (col = 0; col < cinfo.output_width; col++) {
           outptr[col] = plane[inptr + ((col / h_expand) | 0)]
         }
@@ -88015,9 +90108,10 @@
   }
 
   // Convert some rows of samples to the output colorspace.
-  // JS: the color_convert functions convert one row: input_buf[ci] is the
-  // upsampled row of component ci, the output goes to output_buf[output_ofs]
-  function ycc_rgb_convert(cinfo, input_buf, output_buf, output_ofs) {
+  // JS: the color_convert functions convert one row: input_buf[ci] and
+  // input_ofs[ci] are the array and offset of the upsampled row of component
+  // ci, the output goes to output_buf[output_ofs]
+  function ycc_rgb_convert(cinfo, input_buf, input_ofs, output_buf, output_ofs) {
     var cconvert = cinfo.cconvert
     var y
     var cb
@@ -88026,6 +90120,9 @@
     var inptr0 = input_buf[0]
     var inptr1 = input_buf[1]
     var inptr2 = input_buf[2]
+    var ofs0 = input_ofs[0]
+    var ofs1 = input_ofs[1]
+    var ofs2 = input_ofs[2]
     var col
     var num_cols = cinfo.output_width
     var range_limit = cinfo.sample_range_limit
@@ -88036,9 +90133,9 @@
     var Cbgtab = cconvert.Cb_g_tab
 
     for (col = 0; col < num_cols; col++) {
-      y = inptr0[col]
-      cb = inptr1[col]
-      cr = inptr2[col]
+      y = inptr0[ofs0 + col]
+      cb = inptr1[ofs1 + col]
+      cr = inptr2[ofs2 + col]
       // Range-limiting is essential due to noise introduced by DCT losses.
       output_buf[outptr + 0] = range_limit[rl + y + Crrtab[cr]]
       output_buf[outptr + 1] =
@@ -88050,7 +90147,7 @@
 
   // Convert RGB to RGB with the color transform of the LSE marker
   // (subtract green).
-  function rgb1_rgb_convert(cinfo, input_buf, output_buf, output_ofs) {
+  function rgb1_rgb_convert(cinfo, input_buf, input_ofs, output_buf, output_ofs) {
     var r
     var g
     var b
@@ -88058,13 +90155,16 @@
     var inptr0 = input_buf[0]
     var inptr1 = input_buf[1]
     var inptr2 = input_buf[2]
+    var ofs0 = input_ofs[0]
+    var ofs1 = input_ofs[1]
+    var ofs2 = input_ofs[2]
     var col
     var num_cols = cinfo.output_width
 
     for (col = 0; col < num_cols; col++) {
-      r = inptr0[col]
-      g = inptr1[col]
-      b = inptr2[col]
+      r = inptr0[ofs0 + col]
+      g = inptr1[ofs1 + col]
+      b = inptr2[ofs2 + col]
       // Assume that MAXJSAMPLE+1 is a power of 2, so that the MOD
       // (modulo) operator is equivalent to the bitmask operator AND.
       output_buf[outptr + 0] = (r + g - CENTERJSAMPLE) & MAXJSAMPLE
@@ -88075,33 +90175,37 @@
   }
 
   // Convert grayscale to RGB: just duplicate the graylevel three times.
-  function gray_rgb_convert(cinfo, input_buf, output_buf, output_ofs) {
+  function gray_rgb_convert(cinfo, input_buf, input_ofs, output_buf, output_ofs) {
     var outptr = output_ofs
     var inptr = input_buf[0]
+    var ofs = input_ofs[0]
     var col
     var num_cols = cinfo.output_width
 
     for (col = 0; col < num_cols; col++) {
-      output_buf[outptr + 0] = inptr[col]
-      output_buf[outptr + 1] = inptr[col]
-      output_buf[outptr + 2] = inptr[col]
+      output_buf[outptr + 0] = inptr[ofs + col]
+      output_buf[outptr + 1] = inptr[ofs + col]
+      output_buf[outptr + 2] = inptr[ofs + col]
       outptr = outptr + RGB_PIXELSIZE
     }
   }
 
   // Convert RGB to extended RGB: just swap the order of source pixels.
-  function rgb_convert(cinfo, input_buf, output_buf, output_ofs) {
+  function rgb_convert(cinfo, input_buf, input_ofs, output_buf, output_ofs) {
     var outptr = output_ofs
     var inptr0 = input_buf[0]
     var inptr1 = input_buf[1]
     var inptr2 = input_buf[2]
+    var ofs0 = input_ofs[0]
+    var ofs1 = input_ofs[1]
+    var ofs2 = input_ofs[2]
     var col
     var num_cols = cinfo.output_width
 
     for (col = 0; col < num_cols; col++) {
-      output_buf[outptr + 0] = inptr0[col]
-      output_buf[outptr + 1] = inptr1[col]
-      output_buf[outptr + 2] = inptr2[col]
+      output_buf[outptr + 0] = inptr0[ofs0 + col]
+      output_buf[outptr + 1] = inptr1[ofs1 + col]
+      output_buf[outptr + 2] = inptr2[ofs2 + col]
       outptr = outptr + RGB_PIXELSIZE
     }
   }
@@ -88642,6 +90746,7 @@
       cinfo.cconvert.color_convert(
         cinfo,
         cinfo.upsample.color_buf,
+        cinfo.upsample.color_ofs,
         scanlines,
         scanlines_ofs + row_ctr * row_size
       )
@@ -95089,8 +97194,8 @@
       return
     }
 
-    // JS: p and out are byte offsets into inp (C: two pointers advanced by the
-    // loops)
+    // JS: p and out are byte offsets into inp, advanced by the loops like the
+    // two pointers of C
     row = width * 4
     out = 0
     p = 0
@@ -95100,20 +97205,18 @@
     if (width === 0 || height === 0) {
       width = width + height // get largest
       for (i = 0; i < width; i++) {
-        out = i * 4
-        p = i * 8
         inp[out + 0] = (inp[p + 0] + inp[p + 4]) >> 1
         inp[out + 1] = (inp[p + 1] + inp[p + 5]) >> 1
         inp[out + 2] = (inp[p + 2] + inp[p + 6]) >> 1
         inp[out + 3] = (inp[p + 3] + inp[p + 7]) >> 1
+        out = out + 4
+        p = p + 8
       }
       return
     }
 
     for (i = 0; i < height; i++) {
       for (j = 0; j < width; j++) {
-        out = (i * width + j) * 4
-        p = i * 2 * row + j * 8
         inp[out + 0] =
           (inp[p + 0] + inp[p + 4] + inp[p + row + 0] + inp[p + row + 4]) >> 2
         inp[out + 1] =
@@ -95122,7 +97225,10 @@
           (inp[p + 2] + inp[p + 6] + inp[p + row + 2] + inp[p + row + 6]) >> 2
         inp[out + 3] =
           (inp[p + 3] + inp[p + 7] + inp[p + row + 3] + inp[p + row + 7]) >> 2
+        out = out + 4
+        p = p + 8
       }
+      p = p + row
     }
   }
 
@@ -99326,6 +101432,21 @@
       }
     }
 
+    // JS: C goes on to "look for label" through the whole s_shaderText, which
+    // parses every shader of every script for each name that has no script
+    // (most textures and models): 20 to 110 ms in a map load. That scan reads
+    // the same names, in the same order, as the loop of ScanAndLoadShaderFiles
+    // that filled the hash table from that text, and a name that Q_stricmp
+    // matches has the same hash (both fold A-Z only and stop at the same
+    // '.'), so it can only find what the bucket above has already returned.
+    // It is left out, unless the name holds a 0, where Q_stricmp stops and the
+    // hash does not: the result is the same null. Its other effects were on
+    // com_token, com_lines and com_tokenline, which nothing reads after it
+    // (COM_GetCurrentParseLine follows COM_BeginParseSession).
+    if (shadername.indexOf("\0") < 0) {
+      return null
+    }
+
     if (s_shaderText === null) {
       return null
     }
@@ -100035,7 +102156,8 @@
 
     ScanAndLoadShaderFiles()
 
-    CreateExternalShaders()
+    // JS: in a part of its own while the game starts (see R_Init)
+    ri.RunPart(CreateExternalShaders)
   }
 
   //### renderer/tr_animation.js ################################################
@@ -103378,15 +105500,18 @@
   function RE_BeginRegistration(glconfigOut) {
     R_Init()
 
-    glconfig_copy(glConfig, glconfigOut)
+    // JS: the rest runs after the parts of R_Init (see R_Init)
+    ri.RunPart(function () {
+      glconfig_copy(glConfig, glconfigOut)
 
-    R_IssuePendingRenderCommands()
+      R_IssuePendingRenderCommands()
 
-    tr.viewCluster = -1 // force markleafs to regenerate
-    R_ClearFlares()
-    RE_ClearScene()
+      tr.viewCluster = -1 // force markleafs to regenerate
+      R_ClearFlares()
+      RE_ClearScene()
 
-    tr.registered = true
+      tr.registered = true
+    })
   }
 
   //=============================================================================
@@ -104909,25 +107034,23 @@
   ===============
   */
   var LIGHTMAP_SIZE = 128
+  // JS: in three parts, so that RE_LoadWorldMapStep can load one lightmap a
+  // call: R_LoadLightmaps makes the list of the lightmaps (and returns false
+  // where C returns before the loop), R_LoadLightmap loads one (the loop of
+  // C), and R_LoadLightmapsEnd does the rest. maxIntensity is kept in
+  // R_LoadLightmaps_maxIntensity between them.
+  var R_LoadLightmaps_maxIntensity = 0
+
   function R_LoadLightmaps(l) {
-    var buf
-    var buf_p
     var len
-    var image
     var i
-    var j
-    var maxIntensity = 0
-    var r
-    var g
-    var b
-    var intensity
-    var out = [0.0, 0.0, 0.0]
+
+    R_LoadLightmaps_maxIntensity = 0
 
     len = l.filelen
     if (!len) {
-      return
+      return false
     }
-    buf = l.fileofs // JS: offset in fileBase
 
     // we are about to upload textures
     R_IssuePendingRenderCommands()
@@ -104942,70 +107065,90 @@
 
     // if we are in r_vertexLight mode, we don't need the lightmaps at all
     if (r_vertexLight.integer || glConfig.hardwareType === GLHW_PERMEDIA2) {
-      return
+      return false
     }
 
     tr.lightmaps = []
     for (i = 0; i < tr.numLightmaps; i++) {
       tr.lightmaps.push(null)
     }
-    for (i = 0; i < tr.numLightmaps; i++) {
-      // JS: a new buffer for every lightmap (C reuses one on the stack)
-      image = new Uint8Array(LIGHTMAP_SIZE * LIGHTMAP_SIZE * 4)
+    return true
+  }
 
-      // expand the 24 bit on-disk to 32 bit
-      buf_p = buf + i * LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3
+  // JS: the lightmap i of the loop of R_LoadLightmaps
+  function R_LoadLightmap(i, l) {
+    var buf
+    var buf_p
+    var image
+    var j
+    var r
+    var g
+    var b
+    var intensity
+    var out = [0.0, 0.0, 0.0]
 
-      if (r_lightmap.integer === 2) {
-        // color code by intensity as development tool (FIXME: check range)
-        for (j = 0; j < LIGHTMAP_SIZE * LIGHTMAP_SIZE; j++) {
-          r = fileBase[buf_p + j * 3 + 0]
-          g = fileBase[buf_p + j * 3 + 1]
-          b = fileBase[buf_p + j * 3 + 2]
-          out[0] = 0.0
-          out[1] = 0.0
-          out[2] = 0.0
+    buf = l.fileofs // JS: offset in fileBase
 
-          intensity = 0.33 * r + 0.685 * g + 0.063 * b
+    // JS: a new buffer for every lightmap (C reuses one on the stack)
+    image = new Uint8Array(LIGHTMAP_SIZE * LIGHTMAP_SIZE * 4)
 
-          if (intensity > 255) {
-            intensity = 1.0
-          } else {
-            intensity = intensity / 255.0
-          }
+    // expand the 24 bit on-disk to 32 bit
+    buf_p = buf + i * LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3
 
-          if (intensity > maxIntensity) {
-            maxIntensity = intensity
-          }
+    if (r_lightmap.integer === 2) {
+      // color code by intensity as development tool (FIXME: check range)
+      for (j = 0; j < LIGHTMAP_SIZE * LIGHTMAP_SIZE; j++) {
+        r = fileBase[buf_p + j * 3 + 0]
+        g = fileBase[buf_p + j * 3 + 1]
+        b = fileBase[buf_p + j * 3 + 2]
+        out[0] = 0.0
+        out[1] = 0.0
+        out[2] = 0.0
 
-          HSVtoRGB(intensity, 1.0, 0.5, out)
+        intensity = 0.33 * r + 0.685 * g + 0.063 * b
 
-          image[j * 4 + 0] = out[0] * 255
-          image[j * 4 + 1] = out[1] * 255
-          image[j * 4 + 2] = out[2] * 255
-          image[j * 4 + 3] = 255
+        if (intensity > 255) {
+          intensity = 1.0
+        } else {
+          intensity = intensity / 255.0
         }
-      } else {
-        for (j = 0; j < LIGHTMAP_SIZE * LIGHTMAP_SIZE; j++) {
-          R_ColorShiftLightingBytes(fileBase, buf_p + j * 3, image, j * 4)
-          image[j * 4 + 3] = 255
+
+        if (intensity > R_LoadLightmaps_maxIntensity) {
+          R_LoadLightmaps_maxIntensity = intensity
         }
+
+        HSVtoRGB(intensity, 1.0, 0.5, out)
+
+        image[j * 4 + 0] = out[0] * 255
+        image[j * 4 + 1] = out[1] * 255
+        image[j * 4 + 2] = out[2] * 255
+        image[j * 4 + 3] = 255
       }
-      tr.lightmaps[i] = R_CreateImage(
-        Q_sprintf("*lightmap%d", i),
-        image,
-        LIGHTMAP_SIZE,
-        LIGHTMAP_SIZE,
-        IMGTYPE_COLORALPHA,
-        IMGFLAG_NOLIGHTSCALE | IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE,
-        0
-      )
+    } else {
+      for (j = 0; j < LIGHTMAP_SIZE * LIGHTMAP_SIZE; j++) {
+        R_ColorShiftLightingBytes(fileBase, buf_p + j * 3, image, j * 4)
+        image[j * 4 + 3] = 255
+      }
     }
+    tr.lightmaps[i] = R_CreateImage(
+      Q_sprintf("*lightmap%d", i),
+      image,
+      LIGHTMAP_SIZE,
+      LIGHTMAP_SIZE,
+      IMGTYPE_COLORALPHA,
+      IMGFLAG_NOLIGHTSCALE | IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE,
+      0
+    )
+  }
 
+  // JS: the end of R_LoadLightmaps, after the loop
+  function R_LoadLightmapsEnd() {
     if (r_lightmap.integer === 2) {
       ri.Printf(
         PRINT_ALL,
-        "Brightest lightmap value: " + ((maxIntensity * 255) | 0) + "\n"
+        "Brightest lightmap value: " +
+          ((R_LoadLightmaps_maxIntensity * 255) | 0) +
+          "\n"
       )
     }
   }
@@ -106251,35 +108394,36 @@
   R_LoadSurfaces
   ===============
   */
+  // JS: in three parts, so that RE_LoadWorldMapStep can load one surface a
+  // call: R_LoadSurfaces checks the lumps and makes the surfaces,
+  // R_LoadSurface parses one (the loop of C), and R_LoadSurfacesEnd does the
+  // rest. The counters of C are kept in R_LoadSurfaces_num between them.
+  var R_LoadSurfaces_num = {
+    faces: 0,
+    meshes: 0,
+    triSurfs: 0,
+    flares: 0,
+  }
+
   function R_LoadSurfaces(surfs, verts, indexLump) {
-    var inOfs
     var out
-    var dv
-    var indexes
     var count
-    var numFaces
-    var numMeshes
-    var numTriSurfs
-    var numFlares
     var i
 
-    numFaces = 0
-    numMeshes = 0
-    numTriSurfs = 0
-    numFlares = 0
+    R_LoadSurfaces_num.faces = 0
+    R_LoadSurfaces_num.meshes = 0
+    R_LoadSurfaces_num.triSurfs = 0
+    R_LoadSurfaces_num.flares = 0
 
-    inOfs = surfs.fileofs // JS: offset of the dsurface_t in fileBase
     if (surfs.filelen % 104) {
       ri.Error(ERR_DROP, "LoadMap: funny lump size in " + s_worldData.name)
     }
     count = (surfs.filelen / 104) | 0
 
-    dv = verts.fileofs
     if (verts.filelen % 44) {
       ri.Error(ERR_DROP, "LoadMap: funny lump size in " + s_worldData.name)
     }
 
-    indexes = indexLump.fileofs
     if (indexLump.filelen % 4) {
       ri.Error(ERR_DROP, "LoadMap: funny lump size in " + s_worldData.name)
     }
@@ -106291,31 +108435,44 @@
 
     s_worldData.surfaces = out
     s_worldData.numsurfaces = count
+  }
 
-    for (i = 0; i < count; i++) {
-      switch (bsp_fileView.getInt32(inOfs + 8, true)) {
-        case MST_PATCH:
-          ParseMesh(inOfs, dv, out[i])
-          numMeshes = numMeshes + 1
-          break
-        case MST_TRIANGLE_SOUP:
-          ParseTriSurf(inOfs, dv, out[i], indexes)
-          numTriSurfs = numTriSurfs + 1
-          break
-        case MST_PLANAR:
-          ParseFace(inOfs, dv, out[i], indexes)
-          numFaces = numFaces + 1
-          break
-        case MST_FLARE:
-          ParseFlare(inOfs, dv, out[i], indexes)
-          numFlares = numFlares + 1
-          break
-        default:
-          ri.Error(ERR_DROP, "Bad surfaceType")
-      }
-      inOfs = inOfs + 104
+  // JS: the surface i of the loop of R_LoadSurfaces
+  function R_LoadSurface(i, surfs, verts, indexLump) {
+    var inOfs
+    var dv
+    var indexes
+    var out
+
+    inOfs = surfs.fileofs + i * 104 // JS: offset of the dsurface_t in fileBase
+    dv = verts.fileofs
+    indexes = indexLump.fileofs
+    out = s_worldData.surfaces
+
+    switch (bsp_fileView.getInt32(inOfs + 8, true)) {
+      case MST_PATCH:
+        ParseMesh(inOfs, dv, out[i])
+        R_LoadSurfaces_num.meshes = R_LoadSurfaces_num.meshes + 1
+        break
+      case MST_TRIANGLE_SOUP:
+        ParseTriSurf(inOfs, dv, out[i], indexes)
+        R_LoadSurfaces_num.triSurfs = R_LoadSurfaces_num.triSurfs + 1
+        break
+      case MST_PLANAR:
+        ParseFace(inOfs, dv, out[i], indexes)
+        R_LoadSurfaces_num.faces = R_LoadSurfaces_num.faces + 1
+        break
+      case MST_FLARE:
+        ParseFlare(inOfs, dv, out[i], indexes)
+        R_LoadSurfaces_num.flares = R_LoadSurfaces_num.flares + 1
+        break
+      default:
+        ri.Error(ERR_DROP, "Bad surfaceType")
     }
+  }
 
+  // JS: the end of R_LoadSurfaces, after the loop
+  function R_LoadSurfacesEnd() {
     // PATCH_STITCHING
     R_StitchAllPatches()
 
@@ -106327,13 +108484,13 @@
     ri.Printf(
       PRINT_ALL,
       "...loaded " +
-        numFaces +
+        R_LoadSurfaces_num.faces +
         " faces, " +
-        numMeshes +
+        R_LoadSurfaces_num.meshes +
         " meshes, " +
-        numTriSurfs +
+        R_LoadSurfaces_num.triSurfs +
         " trisurfs, " +
-        numFlares +
+        R_LoadSurfaces_num.flares +
         " flares\n"
     )
   }
@@ -106905,6 +109062,21 @@
     }
   }
 
+  // JS: RE_LoadWorldMap loads the world in parts, so that no frame of the
+  // browser runs too long (C loads it in one call, up to 0.4 s here): it does
+  // the part of C up to the lumps and returns true, and RE_LoadWorldMapStep
+  // (LoadWorldStep of the refexport_t, JavaScript only) loads the next part on
+  // each call, in the order of C, and returns true while there is another.
+  // A part is a lump, one lightmap of R_LoadLightmaps, or one surface of
+  // R_LoadSurfaces (a surface may load a shader and its images). The cgame
+  // calls it in the steps of its loading (CG_RegisterWorld), and nothing else
+  // runs until the world is loaded (see com_suspended in common.js), so the
+  // order of everything is that of C.
+  var r_worldLumps = null // the lumps of the world being loaded, or null
+  var r_worldBuffer = null // its file
+  var r_worldPart = 0 // the next part
+  var r_worldItem = 0 // the next lightmap or surface, in their parts
+
   /*
   =================
   RE_LoadWorldMap
@@ -106979,31 +109151,104 @@
     }
 
     // load into heap
-    R_LoadShaders(lumps[LUMP_SHADERS])
-    R_LoadLightmaps(lumps[LUMP_LIGHTMAPS])
-    R_LoadPlanes(lumps[LUMP_PLANES])
-    R_LoadFogs(lumps[LUMP_FOGS], lumps[LUMP_BRUSHES], lumps[LUMP_BRUSHSIDES])
-    R_LoadSurfaces(
-      lumps[LUMP_SURFACES],
-      lumps[LUMP_DRAWVERTS],
-      lumps[LUMP_DRAWINDEXES]
-    )
-    R_LoadMarksurfaces(lumps[LUMP_LEAFSURFACES])
-    R_LoadNodesAndLeafs(lumps[LUMP_NODES], lumps[LUMP_LEAFS])
-    R_LoadSubmodels(lumps[LUMP_MODELS])
-    R_LoadVisibility(lumps[LUMP_VISIBILITY])
-    R_LoadEntities(lumps[LUMP_ENTITIES])
-    R_LoadLightGrid(lumps[LUMP_LIGHTGRID])
+    // JS: in parts, by RE_LoadWorldMapStep
+    r_worldLumps = lumps
+    r_worldBuffer = buffer
+    r_worldPart = 0
+    r_worldItem = 0
+    return true
+  }
 
-    // JS: there is no hunk to measure: the size of the map file
-    s_worldData.dataSize = buffer.length
+  // JS: loads the next part of the world (see RE_LoadWorldMap); returns true
+  // while there is another
+  function RE_LoadWorldMapStep() {
+    var lumps = r_worldLumps
 
-    // only set tr.world now that we know the entire level has loaded properly
-    tr.world = s_worldData
+    if (lumps === null) {
+      return false
+    }
 
-    // JS: ri.FS_FreeFile is left out
-    fileBase = null
-    bsp_fileView = null
+    switch (r_worldPart) {
+      case 0:
+        R_LoadShaders(lumps[LUMP_SHADERS])
+        break
+      case 1:
+        if (!R_LoadLightmaps(lumps[LUMP_LIGHTMAPS])) {
+          r_worldPart = 3 // JS: C returns before the loop
+          return true
+        }
+        r_worldItem = 0
+        break
+      case 2:
+        // one lightmap a call, then the end of R_LoadLightmaps
+        if (r_worldItem < tr.numLightmaps) {
+          R_LoadLightmap(r_worldItem, lumps[LUMP_LIGHTMAPS])
+          r_worldItem = r_worldItem + 1
+          return true
+        }
+        R_LoadLightmapsEnd()
+        break
+      case 3:
+        R_LoadPlanes(lumps[LUMP_PLANES])
+        break
+      case 4:
+        R_LoadFogs(lumps[LUMP_FOGS], lumps[LUMP_BRUSHES], lumps[LUMP_BRUSHSIDES])
+        break
+      case 5:
+        R_LoadSurfaces(
+          lumps[LUMP_SURFACES],
+          lumps[LUMP_DRAWVERTS],
+          lumps[LUMP_DRAWINDEXES]
+        )
+        r_worldItem = 0
+        break
+      case 6:
+        // one surface a call, then the end of R_LoadSurfaces
+        if (r_worldItem < s_worldData.numsurfaces) {
+          R_LoadSurface(
+            r_worldItem,
+            lumps[LUMP_SURFACES],
+            lumps[LUMP_DRAWVERTS],
+            lumps[LUMP_DRAWINDEXES]
+          )
+          r_worldItem = r_worldItem + 1
+          return true
+        }
+        R_LoadSurfacesEnd()
+        break
+      case 7:
+        R_LoadMarksurfaces(lumps[LUMP_LEAFSURFACES])
+        break
+      case 8:
+        R_LoadNodesAndLeafs(lumps[LUMP_NODES], lumps[LUMP_LEAFS])
+        break
+      case 9:
+        R_LoadSubmodels(lumps[LUMP_MODELS])
+        break
+      case 10:
+        R_LoadVisibility(lumps[LUMP_VISIBILITY])
+        break
+      case 11:
+        R_LoadEntities(lumps[LUMP_ENTITIES])
+        break
+      default:
+        R_LoadLightGrid(lumps[LUMP_LIGHTGRID])
+
+        // JS: there is no hunk to measure: the size of the map file
+        s_worldData.dataSize = r_worldBuffer.length
+
+        // only set tr.world now that we know the entire level has loaded properly
+        tr.world = s_worldData
+
+        // JS: ri.FS_FreeFile is left out
+        fileBase = null
+        bsp_fileView = null
+        r_worldLumps = null
+        r_worldBuffer = null
+        return false
+    }
+    r_worldPart = r_worldPart + 1
+    return true
   }
 
   //### renderer/tr_world.js ####################################################
@@ -118234,7 +120479,12 @@
     var err
     var s
 
-    err = qglGetError()
+    // JS: with r_ignoreGLErrors (1 by default) C reads the error and does
+    // nothing with it. Reading the errors of WebGL waits for the GPU process
+    // to run every command sent before, and Upload32 calls this after each
+    // image: in Chrome the waits were a third of the frames that load a map.
+    // QGL_GetErrorAtPresent reads them once, at the end of the frame.
+    err = r_ignoreGLErrors.integer ? QGL_GetErrorAtPresent() : qglGetError()
     if (err === GL_NO_ERROR) {
       return
     }
@@ -119216,7 +121466,6 @@
   ===============
   */
   function R_Init() {
-    var err
     var i
 
     ri.Printf(PRINT_ALL, "----- R_Init -----\n")
@@ -119271,11 +121520,20 @@
     backEndData = new backEndData_t(max_polys, max_polyverts)
     R_InitNextFrame()
 
-    InitOpenGL()
+    // JS: the parts that take long, and the rest, run in the next frames
+    // while the game starts (ri.RunPart, see Com_RunPart in common.js)
+    ri.RunPart(InitOpenGL)
 
-    R_InitImages()
+    ri.RunPart(R_InitImages, true)
 
-    R_InitShaders()
+    ri.RunPart(R_InitShaders, true)
+
+    ri.RunPart(R_InitEnd)
+  }
+
+  // JS: the end of R_Init
+  function R_InitEnd() {
+    var err
 
     R_InitSkins()
 
@@ -119283,7 +121541,10 @@
 
     R_InitFreeType()
 
-    err = qglGetError()
+    // JS: with r_ignoreGLErrors (1 by default) the errors of WebGL are read
+    // at the end of the frame, as in GL_CheckErrors: reading them here waited
+    // 12 to 15 ms for the GPU process in the frame of vid_restart
+    err = r_ignoreGLErrors.integer ? QGL_GetErrorAtPresent() : qglGetError()
     if (err !== GL_NO_ERROR) {
       ri.Printf(PRINT_ALL, "glGetError() = 0x" + err.toString(16) + "\n")
     }
@@ -119385,6 +121646,8 @@
     GetRefAPI_re.RegisterShader = RE_RegisterShader
     GetRefAPI_re.RegisterShaderNoMip = RE_RegisterShaderNoMip
     GetRefAPI_re.LoadWorld = RE_LoadWorldMap
+    // JS: the next part of the world (see RE_LoadWorldMap)
+    GetRefAPI_re.LoadWorldStep = RE_LoadWorldMapStep
     GetRefAPI_re.SetWorldVisData = RE_SetWorldVisData
     GetRefAPI_re.EndRegistration = RE_EndRegistration
 
@@ -124619,13 +126882,23 @@
 
     // While paused the browser keeps calling, but nothing runs.
     if (!sys_loopPaused) {
-      try {
-        if (Com_Frame()) {
-          Sys_FrameDone()
+      // JS: the parts of the start (see Com_RunPart), then the frames
+      if (com_initParts !== null) {
+        try {
+          Com_RunInitParts()
+        } catch (e) {
+          Sys_InitFailed(e)
+          return
         }
-      } catch (e) {
-        Sys_HandleException(e)
-        return
+      } else {
+        try {
+          if (Com_Frame()) {
+            Sys_FrameDone()
+          }
+        } catch (e) {
+          Sys_HandleException(e)
+          return
+        }
       }
     }
 
@@ -124778,24 +127051,37 @@
     // Set the initial time base
     Sys_Milliseconds()
 
+    // JS: the start runs in parts (see Com_RunPart in common.js): the first
+    // one here, the others in the next frames, before the first Com_Frame.
+    // The huffman trees of MSG_Init, made by the first frame in C, are made
+    // in parts too.
+    com_initParts = []
     try {
       Com_Init(commandLine)
-      NET_Init()
+      Com_RunPart(NET_Init)
+      Com_RunPart(MSG_initHuffmanInParts)
     } catch (e) {
-      // JS: an ERR_DROP during Com_Init, which C catches with setjmp
-      if (e instanceof Q3Error && !e.fatal) {
-        try {
-          Sys_Error("Error during initialization")
-        } catch (err) {
-          return
-        }
-      }
-      Sys_HandleException(e)
+      com_initParts = null
+      Sys_InitFailed(e)
       return
     }
 
     // emscripten_set_main_loop( Com_Frame, 0, 1 )
     Sys_StartLoop()
+  }
+
+  // JS only: an error while the game starts, in main or in a part of the
+  // start (see Com_RunPart)
+  function Sys_InitFailed(e) {
+    // JS: an ERR_DROP during Com_Init, which C catches with setjmp
+    if (e instanceof Q3Error && !e.fatal) {
+      try {
+        Sys_Error("Error during initialization")
+      } catch (err) {
+        return
+      }
+    }
+    Sys_HandleException(e)
   }
 
   // JS only: throws an Error if files is not what gameFiles of embedQuake3
@@ -130717,7 +133003,10 @@
       switch (command) {
         case GAME_INIT:
           G_InitGame(arg0, arg1, arg2)
-          return 0
+          // JS: 1 while the bots are still loading (see g_initStep)
+          return g_initStep !== null ? 1 : 0
+        case GAME_INIT_STEP:
+          return G_InitStep()
         case GAME_SHUTDOWN:
           G_ShutdownGame(arg0)
           return 0
@@ -130909,6 +133198,27 @@
       }
     }
 
+    // JS: G_InitGame loads the bots in steps, the next ones in the next frames
+    // of the browser (see sv_spawnSteps in sv_init.js): BotAISetup, which sets
+    // up the bot library and reads its files, BotAILoadMap, which loads the
+    // AAS file of the map, and the rest. GAME_INIT runs G_InitGame, the first
+    // step, and GAME_INIT_STEP the next one (vmMain). The C code is the same,
+    // in the same order, cut at those points.
+    var g_initStep = null // the next step, or null when the game is initialized
+    var g_initRestart = false // the restart argument of G_InitGame
+
+    // JS: runs the next step of G_InitGame; returns 1 while there is another one
+    function G_InitStep() {
+      var step = g_initStep
+
+      if (step === null) {
+        return 0
+      }
+      g_initStep = null
+      step()
+      return g_initStep !== null ? 1 : 0
+    }
+
     /*
     ============
     G_InitGame
@@ -131019,11 +133329,36 @@
       }
 
       if (trap_Cvar_VariableIntegerValue("bot_enable")) {
-        BotAISetup(restart)
-        BotAILoadMap(restart)
-        G_InitBots(restart)
+        // JS: in steps (see g_initStep)
+        g_initRestart = restart
+        g_initStep = G_InitBotAISetup
+        return
       }
 
+      G_InitGameEnd()
+    }
+
+    // JS: a step of G_InitGame (see g_initStep)
+    function G_InitBotAISetup() {
+      BotAISetup(g_initRestart)
+      g_initStep = G_InitBotAILoadMap
+    }
+
+    // JS: a step of G_InitGame (see g_initStep)
+    function G_InitBotAILoadMap() {
+      BotAILoadMap(g_initRestart)
+      g_initStep = G_InitGameBots
+    }
+
+    // JS: a step of G_InitGame (see g_initStep)
+    function G_InitGameBots() {
+      G_InitBots(g_initRestart)
+
+      G_InitGameEnd()
+    }
+
+    // JS: the end of G_InitGame
+    function G_InitGameEnd() {
       G_RemapTeamShaders()
 
       trap_SetConfigstring(CS_INTERMISSION, "")
@@ -178566,12 +180901,11 @@
     called during a precache command
     =================
     */
+    // JS: in two steps (see CG_InitSounds): this is the first one, and
+    // CG_RegisterSoundsEnd the second
     function CG_RegisterSounds() {
       var i
-      // eslint-disable-next-line no-unused-vars
-      var items
       var name
-      var soundName
 
       // voice commands
 
@@ -178799,6 +181133,14 @@
         name = Com_sprintf("sound/player/footsteps/clank%i.wav", i + 1)
         cgs.media.footsteps[FOOTSTEP_METAL][i] = trap_S_RegisterSound(name, false)
       }
+    }
+
+    // JS: the second step of CG_RegisterSounds (see CG_InitSounds)
+    function CG_RegisterSoundsEnd() {
+      var i
+      // eslint-disable-next-line no-unused-vars
+      var items
+      var soundName
 
       // only register the items that the server says we need
       items = Q_strncpyz(CG_ConfigString(CS_ITEMS), MAX_ITEMS + 1)
@@ -178883,20 +181225,56 @@
       refdef_clear(cg.refdef)
       trap_R_ClearScene()
 
-      CG_LoadingString(cgs.mapname)
+      // JS: CG_LoadingString(cgs.mapname) without its trap_UpdateScreen. The
+      // browser never showed that screen: the world loaded in the same frame,
+      // and the next screen replaced it. With the world loaded in parts
+      // (CG_RegisterWorldParts) it would stay on the screen while it loads;
+      // at the user's request the screen of "graphics" stays there, as before.
+      cg.infoScreenText = Q_strncpyz(cgs.mapname, MAX_STRING_CHARS)
       cg_initStep = CG_RegisterWorld
     }
 
-    // JS: the second step of CG_RegisterGraphics (see cg_initStep)
+    // JS: the second step of CG_RegisterGraphics (see cg_initStep). The
+    // renderer loads the world in parts (see RE_LoadWorldMap): this step
+    // starts it, and the CG_RegisterWorldParts steps load the next parts.
     function CG_RegisterWorld() {
-      trap_R_LoadWorldMap(cgs.mapname)
+      if (trap_R_LoadWorldMap(cgs.mapname)) {
+        cg_initStep = CG_RegisterWorldParts
+        return
+      }
+      CG_RegisterWorldEnd()
+    }
 
+    // JS: a step of CG_RegisterGraphics: the next parts of the world, for
+    // CG_WORLD_PARTS_MSEC. They change nothing on the screen, so the step is
+    // as long as a frame of the browser at 60 Hz: a shorter one would leave
+    // the rest of the frame unused, and make the loading slower.
+    var CG_WORLD_PARTS_MSEC = 16
+
+    function CG_RegisterWorldParts() {
+      var start = trap_Milliseconds()
+
+      while (trap_R_LoadWorldMapStep()) {
+        if (trap_Milliseconds() - start >= CG_WORLD_PARTS_MSEC) {
+          cg_initStep = CG_RegisterWorldParts
+          return
+        }
+      }
+      CG_RegisterWorldEnd()
+    }
+
+    // JS: the end of the second step of CG_RegisterGraphics, once the world
+    // is loaded
+    function CG_RegisterWorldEnd() {
       // precache status bar pics
       CG_LoadingString("game media")
       cg_initStep = CG_RegisterGameMedia
     }
 
-    // JS: the third step of CG_RegisterGraphics (see cg_initStep)
+    // JS: the third step of CG_RegisterGraphics (see cg_initStep). The game
+    // media took up to 75 ms in one frame, and none of it shows on the
+    // screen: it is cut into five steps, CG_RegisterGameMedia and
+    // CG_RegisterGameMedia2 to 5, in the order of C.
     function CG_RegisterGameMedia() {
       var i
       var sb_nums = [
@@ -178932,6 +181310,13 @@
       cgs.media.scoreboardScore = trap_R_RegisterShaderNoMip("menu/tab/score.tga")
       cgs.media.scoreboardTime = trap_R_RegisterShaderNoMip("menu/tab/time.tga")
 
+      cg_initStep = CG_RegisterGameMedia2
+    }
+
+    // JS: a step of CG_RegisterGraphics: the second part of the game media
+    function CG_RegisterGameMedia2() {
+      var i
+
       cgs.media.smokePuffShader = trap_R_RegisterShader("smokePuff")
       cgs.media.smokePuffRageProShader = trap_R_RegisterShader("smokePuffRagePro")
       cgs.media.shotgunSmokePuffShader = trap_R_RegisterShader("shotgunSmokePuff")
@@ -178954,6 +181339,11 @@
       cgs.media.backTileShader = trap_R_RegisterShader("gfx/2d/backtile")
       cgs.media.noammoShader = trap_R_RegisterShader("icons/noammo")
 
+      cg_initStep = CG_RegisterGameMedia3
+    }
+
+    // JS: a step of CG_RegisterGraphics: the third part of the game media
+    function CG_RegisterGameMedia3() {
       // powerup shaders
       cgs.media.quadShader = trap_R_RegisterShader("powerups/quad")
       cgs.media.quadWeaponShader = trap_R_RegisterShader("powerups/quadWeapon")
@@ -179003,6 +181393,11 @@
       cgs.media.gibSkull = trap_R_RegisterModel("models/gibs/skull.md3")
       cgs.media.gibBrain = trap_R_RegisterModel("models/gibs/brain.md3")
 
+      cg_initStep = CG_RegisterGameMedia4
+    }
+
+    // JS: a step of CG_RegisterGraphics: the fourth part of the game media
+    function CG_RegisterGameMedia4() {
       cgs.media.smoke2 = trap_R_RegisterModel("models/weapons2/shells/s_shell.md3")
 
       cgs.media.balloonShader = trap_R_RegisterShader("sprites/balloon3")
@@ -179014,6 +181409,13 @@
       cgs.media.dishFlashModel = trap_R_RegisterModel("models/weaphits/boom01.md3")
       cgs.media.teleportEffectModel = trap_R_RegisterModel("models/misc/telep.md3")
       cgs.media.teleportEffectShader = trap_R_RegisterShader("teleportEffect")
+
+      cg_initStep = CG_RegisterGameMedia5
+    }
+
+    // JS: a step of CG_RegisterGraphics: the last part of the game media
+    function CG_RegisterGameMedia5() {
+      var i
 
       cgs.media.medalImpressive = trap_R_RegisterShaderNoMip("medal_impressive")
       cgs.media.medalExcellent = trap_R_RegisterShaderNoMip("medal_excellent")
@@ -179332,9 +181734,18 @@
       cg_initStep = CG_InitSounds
     }
 
-    // JS: a step of CG_Init (see cg_initStep)
+    // JS: a step of CG_Init (see cg_initStep). The sounds take two steps,
+    // where C has no loading screen between them, so that no frame of the
+    // browser loads all of them: the browser shows the same screen meanwhile.
     function CG_InitSounds() {
       CG_RegisterSounds()
+
+      cg_initStep = CG_InitSoundsEnd
+    }
+
+    // JS: a step of CG_Init, the second one of the sounds (see CG_InitSounds)
+    function CG_InitSoundsEnd() {
+      CG_RegisterSoundsEnd()
 
       CG_LoadingString("graphics")
       cg_initStep = CG_RegisterGraphics
@@ -190959,8 +193370,15 @@
       S_StartBackgroundTrack(intro, loop)
     }
 
+    // JS: returns true while the world is not loaded (see RE_LoadWorldMap)
     function trap_R_LoadWorldMap(mapname) {
-      re.LoadWorld(mapname)
+      return re.LoadWorld(mapname)
+    }
+
+    // JS only: loads the next part of the world, returns true while there is
+    // another (see RE_LoadWorldMap)
+    function trap_R_LoadWorldMapStep() {
+      return re.LoadWorldStep()
     }
 
     function trap_R_RegisterModel(name) {
