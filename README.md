@@ -11,19 +11,12 @@ A Quake III Arena port designed for running in pure JavaScript pre-ECMAScript 20
 
 ## Special keys:
 
-| Action                | macOS Shortcut | Windows Shortcut | Safari Shortcut |
-| :-------------------- | :------------: | :--------------: | :-------------: |
-| Download q3config.cfg |  Command + P   |     Ctrl + P     |    Ctrl + P     |
-| Fullscreen mode       |  Command + F   |     Ctrl + F     |    Ctrl + F     |
-
-## Main differences with the original project:
-
-- Fixed a few rendering bugs.
-- Adjusted the emscripten code to create an asm.js build.
-- Transpiled JS to pre-ES2015 via `node ConverterES5.js quake3.js`.
+| Action          | macOS Shortcut | Windows Shortcut | Safari Shortcut |
+| :-------------- | :------------: | :--------------: | :-------------: |
+| Save game       |  Command + 1   |     Ctrl + 1     |    Ctrl + 1     |
+| Toggle sound    |  Command + 3   |     Ctrl + 3     |    Ctrl + 3     |
+| Fullscreen mode |  Command + F   |     Ctrl + F     |    Ctrl + F     |
 
 ## This is a modified version of ioq3:
 
-https://github.com/lrusso/ioq3
-
-**NOTE:** Emscripten 4.0.23 was used to build the project.
+https://github.com/ioquake/ioq3
