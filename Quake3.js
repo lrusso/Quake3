@@ -100925,10 +100925,16 @@
                 (drawSurf.sort >>> QSORT_SHADERNUM_SHIFT) & (MAX_SHADERS - 1)
               if (sortedIndex >= newShader) {
                 sortedIndex = sortedIndex + 1
-                // JS: like C, the entity number is not shifted here
+                // JS: C puts the entity number back without shifting it by
+                // QSORT_REFENTITYNUM_SHIFT, so it lands in the fog and dlight
+                // bits (the world, 1023, gives fog 31). C then reads past
+                // tr.world->fogs for one frame; here tr.world.fogs[fogNum] is
+                // undefined and RB_CalcFogTexCoords threw, which stopped the
+                // game (a power-up icon not precached, drawn by the HUD after the
+                // scene). Shifted, as R_AddDrawSurf composes it.
                 drawSurf.sort =
                   ((sortedIndex << QSORT_SHADERNUM_SHIFT) |
-                    ds.entityNum |
+                    (ds.entityNum << QSORT_REFENTITYNUM_SHIFT) |
                     (ds.fogNum << QSORT_FOGNUM_SHIFT) |
                     ds.dlightMap) >>>
                   0

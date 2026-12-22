@@ -179,6 +179,7 @@ C runs `Com_Init` in one go before its first frame, and the first frame makes th
 - A broken pk3 entry is a fatal "Corrupted pk3 file" error: the inflater refuses truncated data instead of reading past it.
 - `S_AL_SrcUpdate` (`snd_openal.js`): a sound whose loops count in `loopActiveCnt` but set no master makes C read `srcList[-1]`; the port asks OpenAL about source 0, which is no source, so OpenAL answers `AL_INVALID_NAME` and C's warning is printed.
 - `NET_SendLoopPacket`: a packet longer than `MAX_PACKETLEN` overflows the loopback buffer in C; here the buffer of that slot grows.
+- `FixRenderCommandList` (`tr_shader.js`): when a shader is made while the draw surfaces of a frame are queued, C rebuilds their sort keys with the entity number not shifted by `QSORT_REFENTITYNUM_SHIFT`, so it lands in the fog and dlight bits (the world, 1023, gives fog 31), and C reads past `tr.world->fogs` for that frame. Here `tr.world.fogs[fogNum]` was undefined and `RB_CalcFogTexCoords` threw an "Internal error" that stopped the game, for example when the HUD drew a power-up icon that the map had not precached with the railgun in view. The port shifts it, as `R_AddDrawSurf` composes the key: every surface keeps its entity, fog and dlight.
 
 ### Precision
 
