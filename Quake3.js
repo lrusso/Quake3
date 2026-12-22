@@ -178621,6 +178621,12 @@
             CG_CustomSound(es.number, "*pain100_1.wav")
           )
           if (clientNum === cg.predictedPlayerState.clientNum) {
+            // JS: not in C, asked for by the user. The 5 points of health that
+            // the fall takes reach the player in a later snapshot, 1 to 3 frames
+            // after this, and CG_CheckLocalSounds played a second pain sound for
+            // them (OpenAL plays both; snd_dma.c drops the second within 50 ms).
+            // As EV_FALL_FAR does:
+            cent.pe.painTime = cg.time // don't play a pain sound right after this
             // smooth landing z changes
             cg.landChange = -16
             cg.landTime = cg.time

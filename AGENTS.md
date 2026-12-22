@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-21.
+Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-22.
 
 ## What this is
 
@@ -210,7 +210,7 @@ Besides `check.js`, the syntax can be verified with acorn by itself: `node tools
 - The wheel: 25 small trackpad events make one weapon change, three notches make three.
 - About 59 frames per second at 1280x800 on q3dm17 with bots; the console clean in every run.
 
-## History (2026-12-19 to 2026-12-21)
+## History (2026-12-19 to 2026-12-22)
 
 The port was written section by section from ioq3, with several agents working in parallel on the renderer, the sound, the client, the bot AI and the browser side, then joined and tested. The bugs found while testing, and their fixes:
 
@@ -288,6 +288,14 @@ The port was written section by section from ioq3, with several agents working i
     - A step that draws a loading screen ends the frame: with faster steps, several screens fell in one frame and the browser showed fewer item screens than before. Now every item screen is shown, one frame each.
     - Verified in headless Chrome, with a clean console in every run: the measurements in "Main loop"; the same log in a session of 5,500 frames, but for the bot kills, which depend on time; the same pixels as before in frames 20, 40, 60 and 80 of a demo played with `timedemo 1`, with WebGL 2 and with WebGL 1; every loading screen of q3dm1, q3dm17 and `vid_restart` shown in order, the same as before but the map name; with the ES5 library only, `spmap q3dm1` with a bot, `map_restart`, `addbot`, `devmap q3dm17` with every weapon, `screenshot`, `vid_restart`, a demo that does not exist (back to the menu), `disconnect` and maps after both. `check.js --load`, acorn, Prettier and ESLint as in "Tools".
     - Not changed: the frame of `vid_restart` and `snd_restart`, and several new player models at once (see the open items).
+
+24. The user reported that a jump and fall that took a little health sometimes played the pain sound two or more times in a row, and asked for 10 agents to verify and fix it (2026-12-22). Each took one area: reproducing it, the asm.js build, the cgame events and prediction, struct copies and aliasing, the server, the `bg_*` copies and Pmove, float precision, the OpenAL backend, frame rate with the DMA backend, and the user commands from the client to the server. All ten found the same cause, in the ioq3 cgame, not in the translation:
+
+    - A fall of 5 damage (`EV_FALL_MEDIUM`) plays `*pain100_1.wav` at the predicted landing; 1 to 3 frames later (16 to 67 ms, until the next snapshot) the lower health reaches `CG_CheckLocalSounds`, whose `CG_PainEvent` plays a second pain sound (`*pain75_1.wav` and lower under 75 health). `EV_FALL_FAR` sets `painTime` to stop it, `EV_FALL_MEDIUM` does not. OpenAL plays both over each other, so at about 17 ms they sounded as one and at 33 ms or more as two; the DMA backend drops the same sound within 50 ms.
+    - The asm.js build does the same: two starts in 60 of 60 medium falls, as the port, with the same gaps. It was run from a copy that an earlier agent had kept in a scratch folder, since `~/Downloads/GitHub/Quake3` and `~/Downloads/GitHub/ioq3` were no longer on the disk; the C code was checked from memory and from the port's translation.
+    - Not the cause, all measured: the server makes one event and takes 5 health once per fall, with no `EV_PAIN`; the client predicts the same event on the same command as the server (about 39,000 commands); no two states share an object (about 20,000 frames); the qagame and cgame copies of the `bg_*` sections are identical; `snd_openal.js` and `qal.js` start one Web Audio node per sound; every command runs once on the server; 60, 120 and 144 Hz, no vsync, `com_maxfps 30` and a slow CPU change only the gap, never the count (never three sounds).
+    - Fixed: `EV_FALL_MEDIUM` sets the `painTime` of the player's own entity, as `EV_FALL_FAR` does (see "Asked for by the user" in `PORTING.md`). With it, every agent measured one pain sound per medium fall, with OpenAL and with DMA (more than 300 falls in all); far falls are unchanged; a pain 700 ms after landing still sounds.
+    - Found on the way: with `cg_showmiss 1`, "prediction error" is printed at almost every snapshot, since the server's `playerState_t` is in doubles and the snapshot carries 32-bit floats; it is far under a "Prediction miss" and changed no event (`PORTING.md`, "Precision", was corrected).
 
 ## Open items / not verified
 
