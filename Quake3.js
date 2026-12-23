@@ -833,12 +833,37 @@
     return src
   }
 
+  // JS: Q_strlwr returns the string itself when it has no letter from A to
+  // Z, and the result it kept when it is given the last string it folded
+  // again (the same characters give the same result). Cvar_FindVar folds the
+  // name of every cvar it looks up, and two are looked up in every frame
+  // ("r_fullscreen" by IN_Frame, "r_anaglyphMode" by SCR_UpdateScreen): the
+  // regular expression made garbage for the collector each time
+  var Q_strlwr_last = null
+  var Q_strlwr_lastLower = null
+
   // JS: C tolower/toupper (the "C" locale) change only A-Z and a-z; the
   // String methods also change Latin-1 letters, and "\xdf" becomes "SS"
   function Q_strlwr(s) {
-    return s.replace(/[A-Z]+/g, function (m) {
-      return m.toLowerCase()
-    })
+    var i
+    var c
+
+    for (i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i)
+      if (c >= 65 && c <= 90) {
+        break
+      }
+    }
+    if (i === s.length) {
+      return s
+    }
+    if (s !== Q_strlwr_last) {
+      Q_strlwr_last = s
+      Q_strlwr_lastLower = s.replace(/[A-Z]+/g, function (m) {
+        return m.toLowerCase()
+      })
+    }
+    return Q_strlwr_lastLower
   }
 
   function Q_strupr(s) {
@@ -2540,6 +2565,48 @@
     return sides
   }
 
+  // JS: the vectors and matrices that C keeps on the stack in AnglesToAxis,
+  // ProjectPointOnPlane, PerpendicularVector, RotatePointAroundVector and
+  // RotateAroundDirection are made once: none of these functions calls
+  // itself, none calls another one that uses the same array, and none keeps
+  // or returns one. Each element is written before it is read (the ones of
+  // zrot that are never written stay 0, as the memset of C leaves them), so
+  // the results are those of C. cgame calls them for every player and
+  // missile in every frame (CG_PlayerAngles, CG_PlayerShadow, CG_Missile),
+  // and the arrays made on every call were garbage for the collector.
+  var AnglesToAxis_right = [0, 0, 0]
+  var ProjectPointOnPlane_n = [0, 0, 0]
+  var PerpendicularVector_tempvec = [0, 0, 0]
+  var RotatePointAroundVector_m = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var RotatePointAroundVector_im = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var RotatePointAroundVector_zrot = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var RotatePointAroundVector_tmpmat = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var RotatePointAroundVector_rot = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var RotatePointAroundVector_vr = [0, 0, 0]
+  var RotatePointAroundVector_vup = [0, 0, 0]
+  var RotatePointAroundVector_vf = [0, 0, 0]
+  var RotateAroundDirection_temp = [0, 0, 0]
+
   function AngleVectors(angles, forward, right, up) {
     var angle
     var sr
@@ -2577,7 +2644,7 @@
   }
 
   function AnglesToAxis(angles, axis) {
-    var right = [0, 0, 0]
+    var right = AnglesToAxis_right
     AngleVectors(angles, axis[0], right, axis[2])
     VectorSubtract(vec3_origin, right, axis[1])
   }
@@ -2602,7 +2669,7 @@
 
   function ProjectPointOnPlane(dst, p, normal) {
     var d
-    var n = [0, 0, 0]
+    var n = ProjectPointOnPlane_n
     var inv_denom
 
     inv_denom = DotProduct(normal, normal)
@@ -2637,7 +2704,7 @@
     var pos
     var i
     var minelem = 1.0
-    var tempvec = [0, 0, 0]
+    var tempvec = PerpendicularVector_tempvec
 
     // find the smallest magnitude axially aligned vector
     pos = 0
@@ -2670,35 +2737,15 @@
   }
 
   function RotatePointAroundVector(dst, dir, point, degrees) {
-    var m = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var im = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var zrot = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var tmpmat = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var rot = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
+    var m = RotatePointAroundVector_m
+    var im = RotatePointAroundVector_im
+    var zrot = RotatePointAroundVector_zrot
+    var tmpmat = RotatePointAroundVector_tmpmat
+    var rot = RotatePointAroundVector_rot
     var i
-    var vr = [0, 0, 0]
-    var vup = [0, 0, 0]
-    var vf = [0, 0, 0]
+    var vr = RotatePointAroundVector_vr
+    var vup = RotatePointAroundVector_vup
+    var vf = RotatePointAroundVector_vf
     var rad
 
     vf[0] = dir[0]
@@ -3357,6 +3404,206 @@
     entityState_copy(entityState_zero, es)
   }
 
+  // JS: an array of entityState_t kept in 32 bit words, ENTITYSTATE_WORDS for
+  // each entity in the order of the struct, the int fields as int32 and the
+  // float fields as float32, the 32 bits that C keeps. The big arrays of
+  // entityState_t of the server and the client are kept so: the snapshot
+  // entities (svs.snapshotEntities), the parse entities (cl.parseEntities)
+  // and the baselines of both (sv.baselines, cl.entityBaselines). As objects,
+  // 8192 entities took about 4.8 MB of the JS heap; as words they take 1.7 MB,
+  // and words never written take no memory. An entity is copied in with
+  // entityState_pack and out with entityState_unpack. Nothing that reads them
+  // sees a difference:
+  // - the server only sends them, with MSG_WriteDeltaEntity, which sees each
+  //   field as its 32 bits (MSG_FieldBits): the int32 of an int field and the
+  //   float32 of a float field, which are what the words keep;
+  // - the client fills them with MSG_ReadDeltaEntity, whose int fields are
+  //   int32 and whose float fields are float32 values (or small integers),
+  //   read from the message or copied from such an entity, which the words
+  //   keep exactly.
+  var ENTITYSTATE_WORDS = 52
+
+  function entityStateArray_t(count) {
+    var buffer = new ArrayBuffer(count * ENTITYSTATE_WORDS * 4)
+
+    this.ints = new Int32Array(buffer)
+    this.floats = new Float32Array(buffer) // the same words
+    this.dirty = false // a word was written since it was made or cleared
+  }
+
+  // the memset of C; words never written are left untouched, as they take no
+  // memory until they are written
+  function entityStateArray_clear(array) {
+    if (array.dirty) {
+      Q_fill(array.ints, 0)
+      array.dirty = false
+    }
+  }
+
+  // copies es into the entity index of the entityStateArray_t array
+  function entityState_pack(es, array, index) {
+    var ints = array.ints
+    var floats = array.floats
+    var o = index * ENTITYSTATE_WORDS
+
+    array.dirty = true
+    ints[o] = es.number
+    ints[o + 1] = es.eType
+    ints[o + 2] = es.eFlags
+    ints[o + 3] = es.pos.trType
+    ints[o + 4] = es.pos.trTime
+    ints[o + 5] = es.pos.trDuration
+    floats[o + 6] = es.pos.trBase[0]
+    floats[o + 7] = es.pos.trBase[1]
+    floats[o + 8] = es.pos.trBase[2]
+    floats[o + 9] = es.pos.trDelta[0]
+    floats[o + 10] = es.pos.trDelta[1]
+    floats[o + 11] = es.pos.trDelta[2]
+    ints[o + 12] = es.apos.trType
+    ints[o + 13] = es.apos.trTime
+    ints[o + 14] = es.apos.trDuration
+    floats[o + 15] = es.apos.trBase[0]
+    floats[o + 16] = es.apos.trBase[1]
+    floats[o + 17] = es.apos.trBase[2]
+    floats[o + 18] = es.apos.trDelta[0]
+    floats[o + 19] = es.apos.trDelta[1]
+    floats[o + 20] = es.apos.trDelta[2]
+    ints[o + 21] = es.time
+    ints[o + 22] = es.time2
+    floats[o + 23] = es.origin[0]
+    floats[o + 24] = es.origin[1]
+    floats[o + 25] = es.origin[2]
+    floats[o + 26] = es.origin2[0]
+    floats[o + 27] = es.origin2[1]
+    floats[o + 28] = es.origin2[2]
+    floats[o + 29] = es.angles[0]
+    floats[o + 30] = es.angles[1]
+    floats[o + 31] = es.angles[2]
+    floats[o + 32] = es.angles2[0]
+    floats[o + 33] = es.angles2[1]
+    floats[o + 34] = es.angles2[2]
+    ints[o + 35] = es.otherEntityNum
+    ints[o + 36] = es.otherEntityNum2
+    ints[o + 37] = es.groundEntityNum
+    ints[o + 38] = es.constantLight
+    ints[o + 39] = es.loopSound
+    ints[o + 40] = es.modelindex
+    ints[o + 41] = es.modelindex2
+    ints[o + 42] = es.clientNum
+    ints[o + 43] = es.frame
+    ints[o + 44] = es.solid
+    ints[o + 45] = es.event
+    ints[o + 46] = es.eventParm
+    ints[o + 47] = es.powerups
+    ints[o + 48] = es.weapon
+    ints[o + 49] = es.legsAnim
+    ints[o + 50] = es.torsoAnim
+    ints[o + 51] = es.generic1
+  }
+
+  // copies the entity index of the entityStateArray_t array into es, and
+  // returns es
+  function entityState_unpack(array, index, es) {
+    var ints = array.ints
+    var floats = array.floats
+    var o = index * ENTITYSTATE_WORDS
+
+    es.number = ints[o]
+    es.eType = ints[o + 1]
+    es.eFlags = ints[o + 2]
+    es.pos.trType = ints[o + 3]
+    es.pos.trTime = ints[o + 4]
+    es.pos.trDuration = ints[o + 5]
+    es.pos.trBase[0] = floats[o + 6]
+    es.pos.trBase[1] = floats[o + 7]
+    es.pos.trBase[2] = floats[o + 8]
+    es.pos.trDelta[0] = floats[o + 9]
+    es.pos.trDelta[1] = floats[o + 10]
+    es.pos.trDelta[2] = floats[o + 11]
+    es.apos.trType = ints[o + 12]
+    es.apos.trTime = ints[o + 13]
+    es.apos.trDuration = ints[o + 14]
+    es.apos.trBase[0] = floats[o + 15]
+    es.apos.trBase[1] = floats[o + 16]
+    es.apos.trBase[2] = floats[o + 17]
+    es.apos.trDelta[0] = floats[o + 18]
+    es.apos.trDelta[1] = floats[o + 19]
+    es.apos.trDelta[2] = floats[o + 20]
+    es.time = ints[o + 21]
+    es.time2 = ints[o + 22]
+    es.origin[0] = floats[o + 23]
+    es.origin[1] = floats[o + 24]
+    es.origin[2] = floats[o + 25]
+    es.origin2[0] = floats[o + 26]
+    es.origin2[1] = floats[o + 27]
+    es.origin2[2] = floats[o + 28]
+    es.angles[0] = floats[o + 29]
+    es.angles[1] = floats[o + 30]
+    es.angles[2] = floats[o + 31]
+    es.angles2[0] = floats[o + 32]
+    es.angles2[1] = floats[o + 33]
+    es.angles2[2] = floats[o + 34]
+    es.otherEntityNum = ints[o + 35]
+    es.otherEntityNum2 = ints[o + 36]
+    es.groundEntityNum = ints[o + 37]
+    es.constantLight = ints[o + 38]
+    es.loopSound = ints[o + 39]
+    es.modelindex = ints[o + 40]
+    es.modelindex2 = ints[o + 41]
+    es.clientNum = ints[o + 42]
+    es.frame = ints[o + 43]
+    es.solid = ints[o + 44]
+    es.event = ints[o + 45]
+    es.eventParm = ints[o + 46]
+    es.powerups = ints[o + 47]
+    es.weapon = ints[o + 48]
+    es.legsAnim = ints[o + 49]
+    es.torsoAnim = ints[o + 50]
+    es.generic1 = ints[o + 51]
+    return es
+  }
+
+  // the number of the entity index of the entityStateArray_t array
+  function entityState_number(array, index) {
+    return array.ints[index * ENTITYSTATE_WORDS]
+  }
+
+  // copies the entity fromIndex of the entityStateArray_t from into the
+  // entity toIndex of the entityStateArray_t to, word for word
+  function entityState_copyWords(from, fromIndex, to, toIndex) {
+    var src = from.ints
+    var dst = to.ints
+    var o = fromIndex * ENTITYSTATE_WORDS
+    var d = toIndex * ENTITYSTATE_WORDS
+    var i
+
+    to.dirty = true
+    // four words a step, which is faster
+    for (i = 0; i < ENTITYSTATE_WORDS; i = i + 4) {
+      dst[d + i] = src[o + i]
+      dst[d + i + 1] = src[o + i + 1]
+      dst[d + i + 2] = src[o + i + 2]
+      dst[d + i + 3] = src[o + i + 3]
+    }
+  }
+
+  // true when the entities a and b of the entityStateArray_t array have the
+  // same words: then MSG_WriteDeltaEntity finds no field that changed, since
+  // the bits it compares (MSG_FieldBits) are the words
+  function entityState_sameWords(array, a, b) {
+    var ints = array.ints
+    var o = a * ENTITYSTATE_WORDS
+    var d = b * ENTITYSTATE_WORDS
+    var i
+
+    for (i = 0; i < ENTITYSTATE_WORDS; i++) {
+      if (ints[o + i] !== ints[d + i]) {
+        return false
+      }
+    }
+    return true
+  }
+
   var playerState_zero = new playerState_t()
   var usercmd_zero = new usercmd_t()
   var entityState_zero = new entityState_t()
@@ -3870,7 +4117,7 @@
   }
 
   function RotateAroundDirection(axis, yaw) {
-    var temp = [0, 0, 0]
+    var temp = RotateAroundDirection_temp
 
     // create an arbitrary axis[1]
     PerpendicularVector(axis[1], axis[0])
@@ -5624,13 +5871,98 @@
     Cvar_Restart(false)
   }
 
+  // JS: the last string of Cvar_InfoString for each bit, with the names and
+  // values of the cvars it was made from (count -1: none kept). The bots ask
+  // for the server info in their frames (BotMapScripts, through
+  // SV_GetServerinfo), and making it again each time made more garbage than
+  // the rest of the engine. The string depends only on the names and values
+  // of the cvars with the bit, in the order of cvar_vars, so the same ones give
+  // the same string. A string whose making printed a warning
+  // (Info_SetValueForKey: a forbidden character, or too long) or took a pair
+  // out again is not kept, so that it is made, and the warning printed, each
+  // time, as in C
+  function cvarInfo_t(bit) {
+    this.bit = bit
+    this.count = -1
+    this.names = []
+    this.strings = []
+    this.info = ""
+  }
+
+  var cvar_infos = []
+
+  // JS: true when s holds a character that Info_SetValueForKey refuses
+  function Cvar_InfoForbidden(s) {
+    return s.indexOf("\\") >= 0 || s.indexOf(";") >= 0 || s.indexOf('"') >= 0
+  }
+
   function Cvar_InfoString(bit) {
     var info = ""
     var v
+    var kept = null
+    var i
+    var n
+    var value
+    var length
+    var warned
+
+    for (i = 0; i < cvar_infos.length; i++) {
+      if (cvar_infos[i].bit === bit) {
+        kept = cvar_infos[i]
+      }
+    }
+    if (kept === null) {
+      kept = new cvarInfo_t(bit)
+      cvar_infos.push(kept)
+    }
+
+    // JS: the string kept, when the cvars are the same
+    if (kept.count >= 0) {
+      n = 0
+      for (v = cvar_vars; v; v = v.next) {
+        if (v.name && v.flags & bit) {
+          if (
+            n === kept.count ||
+            kept.names[n] !== v.name ||
+            kept.strings[n] !== v.string
+          ) {
+            break
+          }
+          n = n + 1
+        }
+      }
+      if (!v && n === kept.count) {
+        return kept.info
+      }
+    }
+
+    // JS: nothing kept while it is made (Com_Error can stop it)
+    kept.count = -1
+    n = 0
+    length = 0
+    warned = false
     for (v = cvar_vars; v; v = v.next) {
       if (v.name && v.flags & bit) {
         info = Info_SetValueForKey(info, v.name, v.string)
+        // JS: what Info_SetValueForKey adds when it prints nothing
+        value = v.string === null || v.string === undefined ? "" : String(v.string)
+        if (Cvar_InfoForbidden(v.name) || Cvar_InfoForbidden(value)) {
+          warned = true
+        }
+        if (value.length) {
+          length = length + 2 + v.name.length + value.length
+        }
+        kept.names[n] = v.name
+        kept.strings[n] = v.string
+        n = n + 1
       }
+    }
+    // JS: every pair added once and nothing refused: nothing was printed
+    if (!warned && info.length === length) {
+      kept.count = n
+      kept.names.length = n
+      kept.strings.length = n
+      kept.info = info
     }
     return info
   }
@@ -6504,17 +6836,43 @@
     return Q_strlwr(name.replace(/\\/g, "/"))
   }
 
+  // JS: an Array made once, which FS_BytesToString copies a long text into, a
+  // piece at a time. String.fromCharCode.apply takes the elements of an Array
+  // as they are, but copies those of a typed array into a new list first (8
+  // bytes for each character)
+  var FS_BYTES_PIECE = 4096
+  var fs_bytesPiece = []
+
   // Text files of the game are plain 8 bit characters
+  // JS: apply takes the typed array itself (ES5.1 reads any object with a
+  // length), without copying it to a new Array first. A long text within the
+  // data goes in pieces of FS_BYTES_PIECE characters copied into
+  // fs_bytesPiece, the rest as before
   function FS_BytesToString(data, offset, length) {
-    var out = []
+    var out
     var i
+    var j
     var end = offset + length
-    var chunk
     var stop
+
+    if (offset >= 0 && end <= data.length) {
+      if (length < FS_BYTES_PIECE) {
+        return String.fromCharCode.apply(null, data.subarray(offset, end))
+      }
+      out = []
+      for (i = offset; i + FS_BYTES_PIECE <= end; i = i + FS_BYTES_PIECE) {
+        for (j = 0; j < FS_BYTES_PIECE; j++) {
+          fs_bytesPiece[j] = data[i + j]
+        }
+        out.push(String.fromCharCode.apply(null, fs_bytesPiece))
+      }
+      offset = i
+    } else {
+      out = []
+    }
     for (i = offset; i < end; i = i + 8192) {
       stop = i + 8192 < end ? i + 8192 : end
-      chunk = Array.prototype.slice.call(data.subarray(i, stop))
-      out.push(String.fromCharCode.apply(null, chunk))
+      out.push(String.fromCharCode.apply(null, data.subarray(i, stop)))
     }
     return out.join("")
   }
@@ -8384,7 +8742,38 @@
 
   var MAX_JOYSTICK_AXIS = 16
 
-  var com_eventQueue = []
+  function sysEvent_t() {
+    this.evTime = 0
+    this.evType = SE_NONE
+    this.evValue = 0
+    this.evValue2 = 0
+    this.evPtrLength = 0 // bytes of data pointed to by evPtr, for journaling
+    this.evPtr = null // this must be manually freed if not NULL
+  }
+
+  var MAX_QUEUED_EVENTS = 256
+  var MASK_QUEUED_EVENTS = MAX_QUEUED_EVENTS - 1
+
+  // JS: the queue of C, its events made once. Com_GetSystemEvent returns the
+  // event of the queue itself (C returns a copy): its caller reads it before
+  // any other event is queued (the input code queues them in IN_Frame), and a
+  // slot is used again only 256 events later
+  var eventQueue = []
+  var eventHead = 0
+  var eventTail = 0
+
+  ;(function () {
+    var i
+    for (i = 0; i < MAX_QUEUED_EVENTS; i++) {
+      eventQueue[i] = new sysEvent_t()
+    }
+  })()
+
+  // JS: the empty event of Com_GetSystemEvent, made once (C returns one made
+  // on the stack); Com_EventLoop_run reads its time before anything can ask
+  // for another one
+  var com_noEvent = new sysEvent_t()
+
   var com_pushedEvents = []
 
   // The page input code queues events here
@@ -8392,8 +8781,8 @@
     var ev
 
     // combine mouse movement with previous mouse event
-    if (evType === SE_MOUSE && com_eventQueue.length) {
-      ev = com_eventQueue[com_eventQueue.length - 1]
+    if (evType === SE_MOUSE && eventHead !== eventTail) {
+      ev = eventQueue[(eventHead + MAX_QUEUED_EVENTS - 1) & MASK_QUEUED_EVENTS]
 
       if (ev.evType === SE_MOUSE) {
         ev.evValue = ev.evValue + value
@@ -8402,35 +8791,41 @@
       }
     }
 
-    if (com_eventQueue.length >= 256) {
+    ev = eventQueue[eventHead & MASK_QUEUED_EVENTS]
+
+    if (eventHead - eventTail >= MAX_QUEUED_EVENTS) {
       Com_Printf("Com_QueueEvent: overflow\n")
-      com_eventQueue.shift()
+      eventTail = eventTail + 1
     }
+
+    eventHead = eventHead + 1
+
     if (evTime === 0) {
       evTime = Sys_Milliseconds()
     }
-    com_eventQueue.push({
-      evTime: evTime,
-      evType: evType,
-      evValue: value,
-      evValue2: value2,
-      evPtrLength: ptrLength,
-      evPtr: ptr,
-    })
+
+    ev.evTime = evTime
+    ev.evType = evType
+    ev.evValue = value
+    ev.evValue2 = value2
+    ev.evPtrLength = ptrLength
+    ev.evPtr = ptr
   }
 
   function Com_GetSystemEvent() {
-    if (com_eventQueue.length) {
-      return com_eventQueue.shift()
+    var ev
+
+    // return if we have data
+    if (eventHead > eventTail) {
+      eventTail = eventTail + 1
+      return eventQueue[(eventTail - 1) & MASK_QUEUED_EVENTS]
     }
-    return {
-      evTime: Sys_Milliseconds(),
-      evType: SE_NONE,
-      evValue: 0,
-      evValue2: 0,
-      evPtrLength: 0,
-      evPtr: null,
-    }
+
+    // create an empty event to return
+    ev = com_noEvent
+    ev.evTime = Sys_Milliseconds()
+
+    return ev
   }
 
   function Com_GetEvent() {
@@ -8510,19 +8905,25 @@
   // when Com_Error throws
   function Com_EventLoop_run(evFrom, buf) {
     var ev
+    var evTime
 
     while (true) {
       ev = Com_GetEvent()
 
       // if no more events are available
       if (ev.evType === SE_NONE) {
+        // JS: the time of the empty event (com_noEvent) is read now: the
+        // packets can run Com_EventLoop again (CL_DownloadsComplete), which
+        // sets it again (C returns the event by value)
+        evTime = ev.evTime
+
         // manually send packet events for the loopback channel
         while (NET_GetLoopPacket(NS_CLIENT, evFrom, buf)) {
           CL_PacketEvent(evFrom, buf)
           // JS: the packet started a loading that waits for the browser (a
           // gamestate, see com_suspended): the other packets wait for it
           if (com_suspended !== null) {
-            return ev.evTime
+            return evTime
           }
         }
 
@@ -8533,7 +8934,7 @@
           }
         }
 
-        return ev.evTime
+        return evTime
       }
 
       switch (ev.evType) {
@@ -10359,12 +10760,15 @@
   Upon a system call, the module calls the engine directly through its trap_*
   functions, so only the engine to module direction goes through here.
   The arguments after callnum are passed to vmMain unchanged.
+
+  JS: the most any call passes is 3 after callnum, and every vmMain takes at
+  most 3 (arg0 to arg2): they are passed as they are, without an array of
+  the arguments for each call
   ==============
   */
-  function VM_Call(vm, _callnum) {
+  function VM_Call(vm, callnum, arg0, arg1, arg2) {
     var oldVM
     var r
-    var args
 
     if (!vm || !vm.name.length) {
       Com_Error(ERR_FATAL, "VM_Call with NULL vm")
@@ -10374,11 +10778,9 @@
     currentVM = vm
     lastVM = vm
 
-    args = Array.prototype.slice.call(arguments, 1)
-
     vm.callLevel = vm.callLevel + 1
     try {
-      r = vm.exports.vmMain.apply(null, args)
+      r = vm.exports.vmMain(callnum, arg0, arg1, arg2)
     } finally {
       // the C longjmp skips this, but a module freed by the error handler
       // has callLevel 0 again, so only a live module is updated
@@ -11266,8 +11668,8 @@
 
   LEAF LISTING
 
-  A leaf list is { count, maxcount, overflowed, list, bounds, lastLeaf,
-  storeLeafs }
+  A leaf list is a leafList_t: { count, maxcount, overflowed, list, bounds,
+  lastLeaf, storeLeafs }
 
   ======================================================================
   */
@@ -11351,35 +11753,65 @@
     }
   }
 
-  function CM_NewLeafList(mins, maxs, list, listsize, store) {
-    return {
-      count: 0,
-      maxcount: listsize,
-      overflowed: false,
-      list: list,
-      bounds: [
-        [mins[0], mins[1], mins[2]],
-        [maxs[0], maxs[1], maxs[2]],
-      ],
-      lastLeaf: 0,
-      storeLeafs: store,
-    }
+  // JS: the leafList_t that C keeps on the stack of CM_BoxLeafnums, CM_BoxBrushes
+  // and CM_PositionTest
+  function leafList_t() {
+    this.count = 0
+    this.maxcount = 0
+    this.overflowed = false
+    this.list = null
+    this.bounds = [
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    this.lastLeaf = 0
+    this.storeLeafs = null
   }
 
-  // fills list with leaf numbers; returns { count, lastLeaf }
+  // sets the fields of ll as C does before CM_BoxLeafnums_r, and returns it
+  function CM_NewLeafList(ll, mins, maxs, list, listsize, store) {
+    ll.count = 0
+    ll.maxcount = listsize
+    ll.overflowed = false
+    ll.list = list
+    VectorCopy(mins, ll.bounds[0])
+    VectorCopy(maxs, ll.bounds[1])
+    ll.lastLeaf = 0
+    ll.storeLeafs = store
+    return ll
+  }
+
+  // JS: the leafList_t of CM_BoxLeafnums and its result are made once, as
+  // CM_BoxLeafnums_r and the functions it calls never call CM_BoxLeafnums, and
+  // nothing keeps them: SV_LinkEntity, its only caller, reads the result at once
+  var CM_BoxLeafnums_ll = new leafList_t()
+  var CM_BoxLeafnums_result = { count: 0, lastLeaf: 0 }
+
+  // fills list with leaf numbers; returns { count, lastLeaf }, the same object on
+  // every call
   function CM_BoxLeafnums(mins, maxs, list, listsize) {
     var ll
+    var result = CM_BoxLeafnums_result
     cm.checkcount = cm.checkcount + 1
-    ll = CM_NewLeafList(mins, maxs, list, listsize, CM_StoreLeafs)
+    ll = CM_NewLeafList(CM_BoxLeafnums_ll, mins, maxs, list, listsize, CM_StoreLeafs)
     CM_BoxLeafnums_r(ll, 0)
-    return { count: ll.count, lastLeaf: ll.lastLeaf }
+    result.count = ll.count
+    result.lastLeaf = ll.lastLeaf
+    return result
   }
 
   // eslint-disable-next-line no-unused-vars
   function CM_BoxBrushes(mins, maxs, list, listsize) {
     var ll
     cm.checkcount = cm.checkcount + 1
-    ll = CM_NewLeafList(mins, maxs, list, listsize, CM_StoreBrushes)
+    ll = CM_NewLeafList(
+      new leafList_t(),
+      mins,
+      maxs,
+      list,
+      listsize,
+      CM_StoreBrushes
+    )
     CM_BoxLeafnums_r(ll, 0)
     return ll.count
   }
@@ -11436,14 +11868,22 @@
     return contents
   }
 
+  // JS: the vectors that C keeps on the stack of CM_TransformedPointContents are
+  // made once: CM_PointContents never calls it back, and keeps nothing
+  var CM_TransformedPointContents_p_l = [0, 0, 0]
+  var CM_TransformedPointContents_temp = [0, 0, 0]
+  var CM_TransformedPointContents_forward = [0, 0, 0]
+  var CM_TransformedPointContents_right = [0, 0, 0]
+  var CM_TransformedPointContents_up = [0, 0, 0]
+
   // Handles offseting and rotation of the end points for moving and
   // rotating entities
   function CM_TransformedPointContents(p, model, origin, angles) {
-    var p_l = [0, 0, 0]
-    var temp = [0, 0, 0]
-    var forward = [0, 0, 0]
-    var right = [0, 0, 0]
-    var up = [0, 0, 0]
+    var p_l = CM_TransformedPointContents_p_l
+    var temp = CM_TransformedPointContents_temp
+    var forward = CM_TransformedPointContents_forward
+    var right = CM_TransformedPointContents_right
+    var up = CM_TransformedPointContents_up
 
     // subtract origin offset
     VectorSubtract(p, origin, p_l)
@@ -11739,13 +12179,42 @@
     this.sphere = { use: false, radius: 0, halfheight: 0, offset: [0, 0, 0] }
   }
 
+  // JS: the Com_Memset of C on a traceWork_t: every field as traceWork_t() makes it
+  function traceWork_clear(tw) {
+    var i
+    VectorClear(tw.start)
+    VectorClear(tw.end)
+    VectorClear(tw.size[0])
+    VectorClear(tw.size[1])
+    for (i = 0; i < 8; i++) {
+      VectorClear(tw.offsets[i])
+    }
+    tw.maxOffset = 0
+    VectorClear(tw.extents)
+    VectorClear(tw.bounds[0])
+    VectorClear(tw.bounds[1])
+    VectorClear(tw.modelOrigin)
+    tw.contents = 0
+    tw.isPoint = false
+    trace_clear(tw.trace)
+    tw.sphere.use = false
+    tw.sphere.radius = 0
+    tw.sphere.halfheight = 0
+    VectorClear(tw.sphere.offset)
+  }
+
+  // JS: startp, which C keeps on the stack of CM_TestBoxInBrush, is made once: it
+  // calls nothing that calls it again, it is written before each use, and nothing
+  // keeps it
+  var CM_TestBoxInBrush_startp = [0, 0, 0]
+
   function CM_TestBoxInBrush(tw, brush) {
     var i
     var plane
     var dist
     var d1
     var t
-    var startp = [0, 0, 0]
+    var startp = CM_TestBoxInBrush_startp
     var off
 
     if (!brush.numsides) {
@@ -11799,7 +12268,12 @@
             off[1] * plane.normal[1] +
             off[2] * plane.normal[2])
 
-        d1 = DotProduct(tw.start, plane.normal) - dist
+        // JS: the DotProduct written out, as in CM_TracePointThroughPatchCollide
+        d1 =
+          tw.start[0] * plane.normal[0] +
+          tw.start[1] * plane.normal[1] +
+          tw.start[2] * plane.normal[2] -
+          dist
 
         // if completely in front of face, no intersection
         if (d1 > 0) {
@@ -11982,11 +12456,17 @@
 
   var cm_positionLeafs = new Int32Array(MAX_POSITION_LEAFS)
 
+  // JS: the leafList_t and the bounds of CM_PositionTest are made once: only
+  // CM_Trace calls it, which is never called again before it returns
+  var CM_PositionTest_ll = new leafList_t()
+  var CM_PositionTest_mins = [0, 0, 0]
+  var CM_PositionTest_maxs = [0, 0, 0]
+
   function CM_PositionTest(tw) {
     var i
     var ll
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
+    var mins = CM_PositionTest_mins
+    var maxs = CM_PositionTest_maxs
 
     VectorAdd(tw.start, tw.size[0], mins)
     VectorAdd(tw.start, tw.size[1], maxs)
@@ -11996,6 +12476,7 @@
     }
 
     ll = CM_NewLeafList(
+      CM_PositionTest_ll,
       mins,
       maxs,
       cm_positionLeafs,
@@ -12041,6 +12522,12 @@
     }
   }
 
+  // JS: startp and endp, which C keeps on the stack of CM_TraceThroughBrush, are
+  // made once: it calls nothing that calls it again, they are written before
+  // each use, and nothing keeps them
+  var CM_TraceThroughBrush_startp = [0, 0, 0]
+  var CM_TraceThroughBrush_endp = [0, 0, 0]
+
   function CM_TraceThroughBrush(tw, brush) {
     var i
     var plane
@@ -12056,8 +12543,8 @@
     var side
     var leadside
     var t
-    var startp = [0, 0, 0]
-    var endp = [0, 0, 0]
+    var startp = CM_TraceThroughBrush_startp
+    var endp = CM_TraceThroughBrush_endp
     var off
     var n
     var useSphere = tw.sphere.use
@@ -12532,6 +13019,14 @@
     CM_TraceThroughLeaf(tw, cmod.leaf)
   }
 
+  // JS: the vec3_t mid that each call of CM_TraceThroughTree keeps on its stack in
+  // C is made once for each depth of the recursion: cm_traceMids[cm_traceDepth],
+  // where cm_traceDepth counts the calls that hold their mid (CM_Trace sets it to
+  // 0). A call passes its mid down as p1 or p2, which are only read, and gets its
+  // own mid one level deeper, so no mid in use is ever written
+  var cm_traceMids = []
+  var cm_traceDepth = 0
+
   // Traverse all the contacted leafs from the start to the end position.
   // If the trace is a point, they will be exactly in order, but for larger
   // trace volumes it is possible to hit something in a later leaf with
@@ -12545,9 +13040,11 @@
     var frac
     var frac2
     var idist
-    var mid = [0, 0, 0]
+    var mid
     var side
     var midf
+    var depth
+    var n
 
     if (tw.trace.fraction <= p1f) {
       return // already hit something nearer
@@ -12572,8 +13069,11 @@
       t2 = p2[plane.type] - plane.dist
       offset = tw.extents[plane.type]
     } else {
-      t1 = DotProduct(plane.normal, p1) - plane.dist
-      t2 = DotProduct(plane.normal, p2) - plane.dist
+      // JS: DotProduct written out, as the macro of C expands, the same sums in the
+      // same order: a call that is not inlined returns its double in a new box
+      n = plane.normal
+      t1 = n[0] * p1[0] + n[1] * p1[1] + n[2] * p1[2] - plane.dist
+      t2 = n[0] * p2[0] + n[1] * p2[1] + n[2] * p2[2] - plane.dist
       if (tw.isPoint) {
         offset = 0
       } else {
@@ -12591,6 +13091,14 @@
       CM_TraceThroughTree(tw, node.children[1], p1f, p2f, p1, p2)
       return
     }
+
+    depth = cm_traceDepth
+    mid = cm_traceMids[depth]
+    if (mid === undefined) {
+      mid = [0, 0, 0]
+      cm_traceMids[depth] = mid
+    }
+    cm_traceDepth = depth + 1
 
     // put the crosspoint SURFACE_CLIP_EPSILON pixels on the near side
     if (t1 < t2) {
@@ -12635,14 +13143,21 @@
 
     midf = p1f + (p2f - p1f) * frac2
 
-    mid = [
-      p1[0] + frac2 * (p2[0] - p1[0]),
-      p1[1] + frac2 * (p2[1] - p1[1]),
-      p1[2] + frac2 * (p2[2] - p1[2]),
-    ]
+    mid[0] = p1[0] + frac2 * (p2[0] - p1[0])
+    mid[1] = p1[1] + frac2 * (p2[1] - p1[1])
+    mid[2] = p1[2] + frac2 * (p2[2] - p1[2])
 
     CM_TraceThroughTree(tw, node.children[side ^ 1], midf, p2f, mid, p2)
+
+    cm_traceDepth = depth
   }
+
+  // JS: the traceWork_t and the offset that C keeps on the stack of CM_Trace are
+  // made once, and tw is cleared where C clears it: nothing that CM_Trace calls
+  // calls it again, offset is written before it is read, and nothing keeps them
+  // (results gets a copy of tw.trace)
+  var CM_Trace_tw = new traceWork_t()
+  var CM_Trace_offset = [0, 0, 0]
 
   function CM_Trace(
     results,
@@ -12657,8 +13172,8 @@
     sphere
   ) {
     var i
-    var tw = new traceWork_t()
-    var offset = [0, 0, 0]
+    var tw = CM_Trace_tw
+    var offset = CM_Trace_offset
     var cmod
 
     cmod = CM_ClipHandleToModel(model)
@@ -12668,6 +13183,8 @@
     c_traces = c_traces + 1 // for statistics, may be zeroed
 
     // fill in a default trace
+    traceWork_clear(tw)
+    cm_traceDepth = 0
     tw.trace.fraction = 1 // assume it goes the entire distance until shown otherwise
     VectorCopy(origin, tw.modelOrigin)
 
@@ -12852,6 +13369,34 @@
     )
   }
 
+  // JS: the locals that C keeps on the stack of CM_TransformedBoxTrace are made
+  // once: it calls only CM_Trace, which never calls it back, every one of them is
+  // written before it is read, and nothing keeps them (results gets a copy)
+  var CM_TransformedBoxTrace_trace = new trace_t()
+  var CM_TransformedBoxTrace_start_l = [0, 0, 0]
+  var CM_TransformedBoxTrace_end_l = [0, 0, 0]
+  var CM_TransformedBoxTrace_offset = [0, 0, 0]
+  var CM_TransformedBoxTrace_symetricSize = [
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var CM_TransformedBoxTrace_matrix = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var CM_TransformedBoxTrace_transpose = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var CM_TransformedBoxTrace_sphere = {
+    use: false,
+    radius: 0,
+    halfheight: 0,
+    offset: [0, 0, 0],
+  }
+
   // Handles offseting and rotation of the end points for moving and
   // rotating entities
   function CM_TransformedBoxTrace(
@@ -12866,30 +13411,19 @@
     angles,
     capsule
   ) {
-    var trace = new trace_t()
-    var start_l = [0, 0, 0]
-    var end_l = [0, 0, 0]
+    var trace = CM_TransformedBoxTrace_trace
+    var start_l = CM_TransformedBoxTrace_start_l
+    var end_l = CM_TransformedBoxTrace_end_l
     var rotated
-    var offset = [0, 0, 0]
-    var symetricSize = [
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var matrix = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var transpose = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
+    var offset = CM_TransformedBoxTrace_offset
+    var symetricSize = CM_TransformedBoxTrace_symetricSize
+    var matrix = CM_TransformedBoxTrace_matrix
+    var transpose = CM_TransformedBoxTrace_transpose
     var i
     var halfwidth
     var halfheight
     var t
-    var sphere = { use: false, radius: 0, halfheight: 0, offset: [0, 0, 0] }
+    var sphere = CM_TransformedBoxTrace_sphere
 
     if (!mins) {
       mins = vec3_origin
@@ -13194,12 +13728,24 @@
   var pc_grid = null
   var pc_gridPlanes = new Int32Array(MAX_GRID_SIZE * MAX_GRID_SIZE * 2)
 
-  function facet_t() {
+  // JS: the three arrays of borders are plain arrays, like the other small
+  // arrays of the port, of size entries: 4 + 6 + 16 in the facets that a patch is
+  // made in (pc_facets), numBorders in the copies that a patch collide keeps
+  // (CM_PatchCollideFromGrid, where C copies the whole facet_t), since nothing
+  // reads past numBorders. As three Int32Array(4 + 6 + 16), a facet took about
+  // 1.4 KB of memory, against 0.2 KB.
+  function facet_t(size) {
+    var i
     this.surfacePlane = 0
     this.numBorders = 0
-    this.borderPlanes = new Int32Array(4 + 6 + 16)
-    this.borderInward = new Int32Array(4 + 6 + 16)
-    this.borderNoAdjust = new Int32Array(4 + 6 + 16)
+    this.borderPlanes = []
+    this.borderInward = []
+    this.borderNoAdjust = []
+    for (i = 0; i < size; i++) {
+      this.borderPlanes.push(0)
+      this.borderInward.push(0)
+      this.borderNoAdjust.push(0)
+    }
   }
 
   function CM_ClearFacet(f) {
@@ -13227,9 +13773,9 @@
     for (i = 0; i < MAX_PATCH_PLANES; i++) {
       pc_planes.push({ plane: [0, 0, 0, 0], signbits: 0 })
     }
-    for (i = 0; i < MAX_FACETS; i++) {
-      pc_facets.push(new facet_t())
-    }
+    // JS: pc_facets is not made here with MAX_FACETS facets: it grows to the
+    // number of facets that the largest grid so far can make (see
+    // CM_PatchCollideFromGrid)
     pc_grid = {
       width: 0,
       height: 0,
@@ -14083,6 +14629,16 @@
     pc_numPlanes = 0
     pc_numFacets = 0
 
+    // JS: C has a static array of MAX_FACETS facets, whose memory is used only
+    // as far as facets are written. pc_facets grows to the facets that this grid
+    // can make, two for each of its squares at most (64 for the largest patch of
+    // the demo maps); the MAX_FACETS checks below stay. Made in full, its 1024
+    // facets took about 1.4 MB.
+    k = Math.min(2 * (grid.width - 1) * (grid.height - 1), MAX_FACETS)
+    while (pc_facets.length < k) {
+      pc_facets.push(new facet_t(4 + 6 + 16))
+    }
+
     // find the planes for each triangle of the grid
     for (i = 0; i < grid.width - 1; i++) {
       for (j = 0; j < grid.height - 1; j++) {
@@ -14225,7 +14781,7 @@
     pf.facets = []
     for (i = 0; i < pc_numFacets; i++) {
       src = pc_facets[i]
-      dst = new facet_t()
+      dst = new facet_t(src.numBorders) // JS: see facet_t
       dst.surfacePlane = src.surfacePlane
       dst.numBorders = src.numBorders
       for (k = 0; k < src.numBorders; k++) {
@@ -14362,6 +14918,10 @@
     var offset
     var d1
     var d2
+    var p
+    var o
+    var start = tw.start
+    var end = tw.end
 
     if (!cm_playerCurveClip.integer || !tw.isPoint) {
       return
@@ -14370,9 +14930,13 @@
     // determine the trace's relationship to all planes
     for (i = 0; i < pc.numPlanes; i++) {
       pcPlane = pc.planes[i]
-      offset = DotProduct(tw.offsets[pcPlane.signbits], pcPlane.plane)
-      d1 = DotProduct(tw.start, pcPlane.plane) - pcPlane.plane[3] + offset
-      d2 = DotProduct(tw.end, pcPlane.plane) - pcPlane.plane[3] + offset
+      // JS: the DotProducts written out, as the macro of C expands, the same sums
+      // in the same order: a call that is not inlined returns its double in a new box
+      p = pcPlane.plane
+      o = tw.offsets[pcPlane.signbits]
+      offset = o[0] * p[0] + o[1] * p[1] + o[2] * p[2]
+      d1 = start[0] * p[0] + start[1] * p[1] + start[2] * p[2] - p[3] + offset
+      d2 = end[0] * p[0] + end[1] * p[1] + end[2] * p[2] - p[3] + offset
       if (d1 <= 0) {
         frontFacing[i] = 0
       } else {
@@ -14431,20 +14995,22 @@
     }
   }
 
-  // state of CM_CheckFacetPlane
-  var cm_enterFrac = 0
-  var cm_leaveFrac = 0
-  var cm_hit = false
+  // state of CM_CheckFacetPlane: the enterFrac, leaveFrac and hit of
+  // CM_TraceThroughPatchCollide, which C passes to it by pointer
+  // JS: they are the fields of one object, not variables of the closure: a double
+  // stored in a variable of a closure takes a new box each time, in a field not
+  var cm_facetCheck = { enterFrac: 0, leaveFrac: 0, hit: false }
 
   function CM_CheckFacetPlane(plane, start, end) {
     var d1
     var d2
     var f
 
-    cm_hit = false
+    cm_facetCheck.hit = false
 
-    d1 = DotProduct(start, plane) - plane[3]
-    d2 = DotProduct(end, plane) - plane[3]
+    // JS: the DotProducts written out, as in CM_TracePointThroughPatchCollide
+    d1 = start[0] * plane[0] + start[1] * plane[1] + start[2] * plane[2] - plane[3]
+    d2 = end[0] * plane[0] + end[1] * plane[1] + end[2] * plane[2] - plane[3]
 
     // if completely in front of face, no intersection with the entire facet
     if (d1 > 0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1)) {
@@ -14464,9 +15030,9 @@
         f = 0
       }
       //always favor previous plane hits and thus also the surface plane hit
-      if (f > cm_enterFrac) {
-        cm_enterFrac = f
-        cm_hit = true
+      if (f > cm_facetCheck.enterFrac) {
+        cm_facetCheck.enterFrac = f
+        cm_facetCheck.hit = true
       }
     } else {
       // leave
@@ -14474,12 +15040,22 @@
       if (f > 1) {
         f = 1
       }
-      if (f < cm_leaveFrac) {
-        cm_leaveFrac = f
+      if (f < cm_facetCheck.leaveFrac) {
+        cm_facetCheck.leaveFrac = f
       }
     }
     return true
   }
+
+  // JS: the vectors that C keeps on the stack of CM_TraceThroughPatchCollide are
+  // made once: nothing it calls calls it again, and nothing keeps them. plane,
+  // startp and endp are written before each use, and bestplane is read only when
+  // the enterFrac of the facet, set to -1 first, became 0 or more, which copied
+  // plane into it
+  var CM_TraceThroughPatchCollide_plane = [0, 0, 0, 0]
+  var CM_TraceThroughPatchCollide_bestplane = [0, 0, 0, 0]
+  var CM_TraceThroughPatchCollide_startp = [0, 0, 0]
+  var CM_TraceThroughPatchCollide_endp = [0, 0, 0]
 
   function CM_TraceThroughPatchCollide(tw, pc) {
     var i
@@ -14489,10 +15065,11 @@
     var t
     var pcPlane
     var facet
-    var plane = [0, 0, 0, 0]
-    var bestplane = [0, 0, 0, 0]
-    var startp = [0, 0, 0]
-    var endp = [0, 0, 0]
+    var plane = CM_TraceThroughPatchCollide_plane
+    var bestplane = CM_TraceThroughPatchCollide_bestplane
+    var startp = CM_TraceThroughPatchCollide_startp
+    var endp = CM_TraceThroughPatchCollide_endp
+    var o
 
     if (
       !CM_BoundsIntersect(tw.bounds[0], tw.bounds[1], pc.bounds[0], pc.bounds[1])
@@ -14507,8 +15084,8 @@
 
     for (i = 0; i < pc.numFacets; i++) {
       facet = pc.facets[i]
-      cm_enterFrac = -1.0
-      cm_leaveFrac = 1.0
+      cm_facetCheck.enterFrac = -1.0
+      cm_facetCheck.leaveFrac = 1.0
       hitnum = -1
       //
       pcPlane = pc.planes[facet.surfacePlane]
@@ -14528,7 +15105,9 @@
           VectorAdd(tw.end, tw.sphere.offset, endp)
         }
       } else {
-        offset = DotProduct(tw.offsets[pcPlane.signbits], plane)
+        // JS: the DotProduct written out, as in CM_TracePointThroughPatchCollide
+        o = tw.offsets[pcPlane.signbits]
+        offset = o[0] * plane[0] + o[1] * plane[1] + o[2] * plane[2]
         plane[3] = plane[3] - offset
         VectorCopy(tw.start, startp)
         VectorCopy(tw.end, endp)
@@ -14537,7 +15116,7 @@
       if (!CM_CheckFacetPlane(plane, startp, endp)) {
         continue
       }
-      if (cm_hit) {
+      if (cm_facetCheck.hit) {
         Vector4Copy(plane, bestplane)
       }
 
@@ -14565,7 +15144,8 @@
           }
         } else {
           // NOTE: this works even though the plane might be flipped because the bbox is centered
-          offset = DotProduct(tw.offsets[pcPlane.signbits], plane)
+          o = tw.offsets[pcPlane.signbits]
+          offset = o[0] * plane[0] + o[1] * plane[1] + o[2] * plane[2]
           plane[3] = plane[3] + Math.abs(offset)
           VectorCopy(tw.start, startp)
           VectorCopy(tw.end, endp)
@@ -14574,7 +15154,7 @@
         if (!CM_CheckFacetPlane(plane, startp, endp)) {
           break
         }
-        if (cm_hit) {
+        if (cm_facetCheck.hit) {
           hitnum = j
           Vector4Copy(plane, bestplane)
         }
@@ -14587,12 +15167,15 @@
         continue
       }
 
-      if (cm_enterFrac < cm_leaveFrac && cm_enterFrac >= 0) {
-        if (cm_enterFrac < tw.trace.fraction) {
-          if (cm_enterFrac < 0) {
-            cm_enterFrac = 0
+      if (
+        cm_facetCheck.enterFrac < cm_facetCheck.leaveFrac &&
+        cm_facetCheck.enterFrac >= 0
+      ) {
+        if (cm_facetCheck.enterFrac < tw.trace.fraction) {
+          if (cm_facetCheck.enterFrac < 0) {
+            cm_facetCheck.enterFrac = 0
           }
-          tw.trace.fraction = cm_enterFrac
+          tw.trace.fraction = cm_facetCheck.enterFrac
           VectorCopy(bestplane, tw.trace.plane.normal)
           tw.trace.plane.dist = bestplane[3]
         }
@@ -14608,6 +15191,12 @@
   =======================================================================
   */
 
+  // JS: the vectors that C keeps on the stack of CM_PositionTestInPatchCollide
+  // are made once: nothing it calls calls it again, nothing keeps them, and both
+  // are written before each use
+  var CM_PositionTestInPatchCollide_plane = [0, 0, 0, 0]
+  var CM_PositionTestInPatchCollide_startp = [0, 0, 0]
+
   function CM_PositionTestInPatchCollide(tw, pc) {
     var i
     var j
@@ -14615,8 +15204,8 @@
     var t
     var pcPlane
     var facet
-    var plane = [0, 0, 0, 0]
-    var startp = [0, 0, 0]
+    var plane = CM_PositionTestInPatchCollide_plane
+    var startp = CM_PositionTestInPatchCollide_startp
 
     if (tw.isPoint) {
       return false
@@ -16072,18 +16661,20 @@
     return obj
   }
 
-  // the value as the 32 bit pattern the C code compares
-  function MSG_FieldBits(obj, field) {
-    var v = MSG_FieldHolder(obj, field)[field.key]
-    if (field.bits === 0) {
-      return Q_FloatBits(v)
-    }
-    return v | 0
-  }
-
-  function MSG_CopyField(from, to, field) {
-    MSG_FieldHolder(to, field)[field.key] = MSG_FieldHolder(from, field)[field.key]
-  }
+  // JS: the fields of the two structs MSG_WriteDeltaEntity and
+  // MSG_WriteDeltaPlayerstate compare, as the 32 bit patterns C compares at
+  // field->offset: the bits of an int field (ToInt32, as "| 0"), or of a float
+  // field (stored in a Float32Array), one slot for each field of the table, in
+  // its order (MSG_EntityStateBits, MSG_PlayerStateBits). Reading each field
+  // through its path made a number object for each float field, for every
+  // entity of every snapshot (see "Performance only")
+  var MSG_MAX_FIELDS = 64
+  var msg_fromBuffer = new ArrayBuffer(MSG_MAX_FIELDS * 4)
+  var msg_fromBits = new Int32Array(msg_fromBuffer)
+  var msg_fromFloats = new Float32Array(msg_fromBuffer)
+  var msg_toBuffer = new ArrayBuffer(MSG_MAX_FIELDS * 4)
+  var msg_toBits = new Int32Array(msg_toBuffer)
+  var msg_toFloats = new Float32Array(msg_toBuffer)
 
   function NETF(name, bits) {
     return new netField_t(name, bits)
@@ -16143,6 +16734,63 @@
     NETF("frame", 16),
   ]
 
+  // JS: the 32 bit patterns of the fields of entityStateFields, in its order
+  // (ints and floats are views of the same bytes, see msg_fromBits). A change
+  // to the table must be made here too
+  function MSG_EntityStateBits(s, ints, floats) {
+    ints[0] = s.pos.trTime
+    floats[1] = s.pos.trBase[0]
+    floats[2] = s.pos.trBase[1]
+    floats[3] = s.pos.trDelta[0]
+    floats[4] = s.pos.trDelta[1]
+    floats[5] = s.pos.trBase[2]
+    floats[6] = s.apos.trBase[1]
+    floats[7] = s.pos.trDelta[2]
+    floats[8] = s.apos.trBase[0]
+    ints[9] = s.event
+    floats[10] = s.angles2[1]
+    ints[11] = s.eType
+    ints[12] = s.torsoAnim
+    ints[13] = s.eventParm
+    ints[14] = s.legsAnim
+    ints[15] = s.groundEntityNum
+    ints[16] = s.pos.trType
+    ints[17] = s.eFlags
+    ints[18] = s.otherEntityNum
+    ints[19] = s.weapon
+    ints[20] = s.clientNum
+    floats[21] = s.angles[1]
+    ints[22] = s.pos.trDuration
+    ints[23] = s.apos.trType
+    floats[24] = s.origin[0]
+    floats[25] = s.origin[1]
+    floats[26] = s.origin[2]
+    ints[27] = s.solid
+    ints[28] = s.powerups
+    ints[29] = s.modelindex
+    ints[30] = s.otherEntityNum2
+    ints[31] = s.loopSound
+    ints[32] = s.generic1
+    floats[33] = s.origin2[2]
+    floats[34] = s.origin2[0]
+    floats[35] = s.origin2[1]
+    ints[36] = s.modelindex2
+    floats[37] = s.angles[0]
+    ints[38] = s.time
+    ints[39] = s.apos.trTime
+    ints[40] = s.apos.trDuration
+    floats[41] = s.apos.trBase[2]
+    floats[42] = s.apos.trDelta[0]
+    floats[43] = s.apos.trDelta[1]
+    floats[44] = s.apos.trDelta[2]
+    ints[45] = s.time2
+    floats[46] = s.angles[2]
+    floats[47] = s.angles2[0]
+    floats[48] = s.angles2[2]
+    ints[49] = s.constantLight
+    ints[50] = s.frame
+  }
+
   // if (int)f == f and (int)f + ( 1<<(FLOAT_INT_BITS-1) ) < ( 1 << FLOAT_INT_BITS )
   // the float will be sent with FLOAT_INT_BITS, otherwise all 32 bits will be sent
   var FLOAT_INT_BITS = 13
@@ -16184,6 +16832,8 @@
     var fromF
     var toF
     var fullFloat
+    var fromBits = msg_fromBits
+    var toBits = msg_toBits
 
     numFields = entityStateFields.length
 
@@ -16201,11 +16851,14 @@
       Com_Error(ERR_FATAL, "MSG_WriteDeltaEntity: Bad entity number: " + to.number)
     }
 
+    // JS: the fields as C reads them at field->offset (see msg_fromBits)
+    MSG_EntityStateBits(from, fromBits, msg_fromFloats)
+    MSG_EntityStateBits(to, toBits, msg_toFloats)
+
     lc = 0
     // build the change vector as bytes so it is endien independent
     for (i = 0; i < numFields; i++) {
-      field = entityStateFields[i]
-      if (MSG_FieldBits(from, field) !== MSG_FieldBits(to, field)) {
+      if (fromBits[i] !== toBits[i]) {
         lc = i + 1
       }
     }
@@ -16230,8 +16883,8 @@
 
     for (i = 0; i < lc; i++) {
       field = entityStateFields[i]
-      fromF = MSG_FieldBits(from, field)
-      toF = MSG_FieldBits(to, field)
+      fromF = fromBits[i]
+      toF = toBits[i]
 
       if (fromF === toF) {
         MSG_WriteBits(msg, 0, 1) // no change
@@ -16329,15 +16982,18 @@
       print = false
     }
 
+    // JS: every field is first that of from, as C copies each one that does
+    // not change (all the fields of entityState_t but number are in
+    // entityStateFields): reading each one through its path made a number
+    // object for each float field
+    entityState_copy(from, to)
     to.number = number
 
     for (i = 0; i < lc; i++) {
       field = entityStateFields[i]
 
-      if (!MSG_ReadBits(msg, 1)) {
-        // no change
-        MSG_CopyField(from, to, field)
-      } else {
+      // JS: no change: the field of from is already there
+      if (MSG_ReadBits(msg, 1)) {
         holder = MSG_FieldHolder(to, field)
         if (field.bits === 0) {
           // float
@@ -16374,10 +17030,7 @@
         }
       }
     }
-    for (i = lc; i < numFields; i++) {
-      // no change
-      MSG_CopyField(from, to, entityStateFields[i])
-    }
+    // JS: the fields from lc on are those of from, copied above
 
     if (print) {
       if (msg.bit === 0) {
@@ -16452,6 +17105,59 @@
     PSF("loopSound", 16),
   ]
 
+  // JS: the 32 bit patterns of the fields of playerStateFields, in its order
+  // (see MSG_EntityStateBits). A change to the table must be made here too
+  function MSG_PlayerStateBits(ps, ints, floats) {
+    ints[0] = ps.commandTime
+    floats[1] = ps.origin[0]
+    floats[2] = ps.origin[1]
+    ints[3] = ps.bobCycle
+    floats[4] = ps.velocity[0]
+    floats[5] = ps.velocity[1]
+    floats[6] = ps.viewangles[1]
+    floats[7] = ps.viewangles[0]
+    ints[8] = ps.weaponTime
+    floats[9] = ps.origin[2]
+    floats[10] = ps.velocity[2]
+    ints[11] = ps.legsTimer
+    ints[12] = ps.pm_time
+    ints[13] = ps.eventSequence
+    ints[14] = ps.torsoAnim
+    ints[15] = ps.movementDir
+    ints[16] = ps.events[0]
+    ints[17] = ps.legsAnim
+    ints[18] = ps.events[1]
+    ints[19] = ps.pm_flags
+    ints[20] = ps.groundEntityNum
+    ints[21] = ps.weaponstate
+    ints[22] = ps.eFlags
+    ints[23] = ps.externalEvent
+    ints[24] = ps.gravity
+    ints[25] = ps.speed
+    ints[26] = ps.delta_angles[1]
+    ints[27] = ps.externalEventParm
+    ints[28] = ps.viewheight
+    ints[29] = ps.damageEvent
+    ints[30] = ps.damageYaw
+    ints[31] = ps.damagePitch
+    ints[32] = ps.damageCount
+    ints[33] = ps.generic1
+    ints[34] = ps.pm_type
+    ints[35] = ps.delta_angles[0]
+    ints[36] = ps.delta_angles[2]
+    ints[37] = ps.torsoTimer
+    ints[38] = ps.eventParms[0]
+    ints[39] = ps.eventParms[1]
+    ints[40] = ps.clientNum
+    ints[41] = ps.weapon
+    floats[42] = ps.viewangles[2]
+    floats[43] = ps.grapplePoint[0]
+    floats[44] = ps.grapplePoint[1]
+    floats[45] = ps.grapplePoint[2]
+    ints[46] = ps.jumppad_ent
+    ints[47] = ps.loopSound
+  }
+
   var msg_dummyPlayerState = new playerState_t()
 
   function MSG_ArrayBits(from, to, count) {
@@ -16476,6 +17182,8 @@
     var fromF
     var toF
     var lc
+    var fromBits = msg_fromBits
+    var toBits = msg_toBits
 
     if (!from) {
       from = msg_dummyPlayerState
@@ -16484,10 +17192,13 @@
 
     numFields = playerStateFields.length
 
+    // JS: the fields as C reads them at field->offset (see msg_fromBits)
+    MSG_PlayerStateBits(from, fromBits, msg_fromFloats)
+    MSG_PlayerStateBits(to, toBits, msg_toFloats)
+
     lc = 0
     for (i = 0; i < numFields; i++) {
-      field = playerStateFields[i]
-      if (MSG_FieldBits(from, field) !== MSG_FieldBits(to, field)) {
+      if (fromBits[i] !== toBits[i]) {
         lc = i + 1
       }
     }
@@ -16496,8 +17207,8 @@
 
     for (i = 0; i < lc; i++) {
       field = playerStateFields[i]
-      fromF = MSG_FieldBits(from, field)
-      toF = MSG_FieldBits(to, field)
+      fromF = fromBits[i]
+      toF = toBits[i]
 
       if (fromF === toF) {
         MSG_WriteBits(msg, 0, 1) // no change
@@ -16622,10 +17333,10 @@
     for (i = 0; i < lc; i++) {
       field = playerStateFields[i]
 
-      if (!MSG_ReadBits(msg, 1)) {
-        // no change
-        MSG_CopyField(from, to, field)
-      } else {
+      // JS: no change: the field of from is already there (*to = *from
+      // above), so C's copy of each one is left out: reading it through its
+      // path made a number object for each float field
+      if (MSG_ReadBits(msg, 1)) {
         holder = MSG_FieldHolder(to, field)
         if (field.bits === 0) {
           // float
@@ -16654,10 +17365,7 @@
         }
       }
     }
-    for (i = lc; i < numFields; i++) {
-      // no change
-      MSG_CopyField(from, to, playerStateFields[i])
-    }
+    // JS: the fields from lc on are those of from too (*to = *from above)
 
     // read the arrays
     if (MSG_ReadBits(msg, 1)) {
@@ -17305,6 +18013,25 @@
 
   var loopbacks = [new loopback_t(), new loopback_t()]
 
+  // JS: the Com_Memcpy of the loopback, byte by byte: set() of a subarray
+  // made a view object for each packet. A length that is not a whole number
+  // from 0 to the size of src and dst goes through set() as before
+  function NET_CopyLoopBytes(src, dst, length) {
+    var i
+    if (
+      (length | 0) !== length ||
+      length < 0 ||
+      length > dst.length ||
+      length > src.length
+    ) {
+      dst.set(src.subarray(0, length))
+      return
+    }
+    for (i = 0; i < length; i++) {
+      dst[i] = src[i]
+    }
+  }
+
   function NET_GetLoopPacket(sock, net_from, net_message) {
     var i
     var loop
@@ -17322,7 +18049,7 @@
     i = loop.get & (MAX_LOOPBACK - 1)
     loop.get = loop.get + 1
 
-    net_message.data.set(loop.msgs[i].data.subarray(0, loop.msgs[i].datalen))
+    NET_CopyLoopBytes(loop.msgs[i].data, net_message.data, loop.msgs[i].datalen)
     net_message.cursize = loop.msgs[i].datalen
     netadr_copy(netadr_loopback, net_from)
     return true
@@ -17343,7 +18070,7 @@
     if (length > loop.msgs[i].data.length) {
       loop.msgs[i].data = new Uint8Array(length)
     }
-    loop.msgs[i].data.set(data.subarray(0, length))
+    NET_CopyLoopBytes(data, loop.msgs[i].data, length)
     loop.msgs[i].datalen = length
   }
 
@@ -18910,6 +19637,10 @@
     dst.planenum = src.planenum
   }
 
+  function aas_trace_clear(trace) {
+    aas_trace_copy(aas_trace_zero, trace)
+  }
+
   //entity info
   function aas_entityinfo_t() {
     this.valid = 0 // true if updated this frame
@@ -19037,6 +19768,7 @@
   }
 
   var aas_entityinfo_zero = new aas_entityinfo_t()
+  var aas_trace_zero = new aas_trace_t()
 
   //### botlib/l_crc.js #########################################################
 
@@ -20086,6 +20818,27 @@
     return c
   }
 
+  // JS: the characters of the script buffer from start to end (not included),
+  // each as PS_CharString makes it, in one string: a short piece one character
+  // at a time, a longer one with String.fromCharCode.apply over a Uint8Array
+  // view of the buffer, which makes no string for each character
+  function PS_BufferString(script, start, end) {
+    var b = script.buffer
+    var str = ""
+    var i
+
+    if (end - start < 8) {
+      for (i = start; i < end; i++) {
+        str = str + PS_CharString(b[i])
+      }
+      return str
+    }
+    return String.fromCharCode.apply(
+      null,
+      new Uint8Array(b.buffer, b.byteOffset + start, end - start)
+    )
+  }
+
   // Reads C-like string. Escape characters are interpretted.
   // Quotes are included with the string.
   // Reads two strings with a white space between them as one string.
@@ -20095,6 +20848,8 @@
     var str
     var tmpline
     var tmpscript_p
+    var start
+    var end
 
     if (quote === 34) {
       token.type = TT_STRING
@@ -20102,25 +20857,34 @@
       token.type = TT_LITERAL
     }
 
-    // JS: the length of the string is str.length (len in C)
+    // JS: the length of the string is str.length (len in C). The characters
+    // that C copies one by one are added to str as one piece
+    // (PS_BufferString), from start up to where a copy stops: an escape
+    // character, the end of the string, or an error. So str.length plus the
+    // characters from start is the len of C
+    str = ""
     //leading quote
-    str = PS_CharString(b[script.script_p])
+    start = script.script_p
     script.script_p = script.script_p + 1
     //
     for (;;) {
       //minus 2 because trailing double quote and zero have to be appended
-      if (str.length >= MAX_TOKEN - 2) {
-        token.string = str
+      if (str.length + (script.script_p - start) >= MAX_TOKEN - 2) {
+        token.string = str + PS_BufferString(script, start, script.script_p)
         ScriptError(script, "string longer than MAX_TOKEN = %d", MAX_TOKEN)
         return 0
       }
       //if there is an escape character and
       //if escape characters inside a string are allowed
       if (b[script.script_p] === 92 && !(script.flags & SCFL_NOSTRINGESCAPECHARS)) {
+        str = str + PS_BufferString(script, start, script.script_p)
         str = str + PS_CharString(PS_ReadEscapeCharacter(script))
+        start = script.script_p
       }
       //if a trailing quote
       else if (b[script.script_p] === quote) {
+        // JS: the trailing quote, added after the loop with the last piece
+        end = script.script_p
         //step over the double quote
         script.script_p = script.script_p + 1
         //if white spaces in a string are not allowed
@@ -20144,23 +20908,26 @@
         }
         //step over the new leading double quote
         script.script_p = script.script_p + 1
+        // JS: the piece up to the trailing quote, without it
+        str = str + PS_BufferString(script, start, end)
+        start = script.script_p
       } else {
         if (b[script.script_p] === 0) {
-          token.string = str
+          token.string = str + PS_BufferString(script, start, script.script_p)
           ScriptError(script, "missing trailing quote")
           return 0
         }
         if (b[script.script_p] === 10) {
-          token.string = str
+          token.string = str + PS_BufferString(script, start, script.script_p)
           ScriptError(script, "newline inside string %s", token.string)
           return 0
         }
-        str = str + PS_CharString(b[script.script_p])
         script.script_p = script.script_p + 1
       }
     }
     //trailing quote
-    str = str + String.fromCharCode(quote)
+    // JS: the last piece with the trailing quote, which is the quote character
+    str = str + PS_BufferString(script, start, end + 1)
     //end string with a zero
     token.string = str
     //the sub type is the length of the string
@@ -21222,8 +21989,13 @@
     return true
   }
 
+  // JS: the token of PC_ReadDefineParms, made once (C has it on the stack): only
+  // PC_ExpandDefine calls it, which is never called again before it returns,
+  // and PC_ReadSourceToken writes every field of the token
+  var pc_readDefineParmsToken = new token_t()
+
   function PC_ReadDefineParms(source, define, parms, maxparms) {
-    var token = new token_t()
+    var token = pc_readDefineParmsToken
     var t
     var last
     var i
@@ -21568,9 +22340,15 @@
     return result
   }
 
+  // JS: the parms array and the token of PC_ExpandDefine, made once (C has them
+  // on the stack): PC_ExpandDefine is never called again before it returns (it
+  // reads the parameters with PC_ReadSourceToken, which expands no define)
+  var pc_expandDefineParms = []
+  var pc_expandDefineToken = new token_t()
+
   // JS: returns { firsttoken, lasttoken }, or null where C returns qfalse
   function PC_ExpandDefine(source, deftoken, define) {
-    var parms = []
+    var parms = pc_expandDefineParms
     var dt
     var pt
     var t
@@ -21579,7 +22357,7 @@
     var first
     var last
     var nextpt
-    var token = new token_t()
+    var token = pc_expandDefineToken
     var parmnum
     var i
 
@@ -21632,6 +22410,8 @@
           if (parmnum >= 0) {
             //step over the stringizing operator
             dt = dt.next
+            // JS: cleared as a new token_t (it is made once)
+            token_clear(token)
             //stringize the define parameter tokens
             if (!PC_StringizeTokens(parms[parmnum], token)) {
               SourceError(source, "can't stringize tokens")
@@ -22261,7 +23041,29 @@
   var MAX_VALUES = 64
   var MAX_OPERATORS = 64
   // JS: the AllocValue and AllocOperator macros are written out where they are
-  // used, FreeValue and FreeOperator are empty in C
+  // used, FreeValue and FreeOperator are empty in C. Their value_heap and
+  // operator_heap, which C has on the stack of PC_EvaluateTokens, are made
+  // once: PC_EvaluateTokens reads no source, so it is never called again
+  // before it returns, and it sets every field of a value or an operator it
+  // takes, as C does
+  var pc_value_heap = []
+  var pc_operator_heap = []
+
+  // JS: &value_heap[n], made the first time it is taken
+  function PC_AllocValue(n) {
+    if (!pc_value_heap[n]) {
+      pc_value_heap[n] = new value_t()
+    }
+    return pc_value_heap[n]
+  }
+
+  // JS: &operator_heap[n], made the first time it is taken
+  function PC_AllocOperator(n) {
+    if (!pc_operator_heap[n]) {
+      pc_operator_heap[n] = new operator_t()
+    }
+    return pc_operator_heap[n]
+  }
 
   // JS: returns { intvalue, floatvalue }, or null where C returns qfalse
   // (C fills the two pointers)
@@ -22321,7 +23123,7 @@
             error = 1
             break
           } else {
-            v = new value_t()
+            v = PC_AllocValue(numvalues)
             numvalues = numvalues + 1
           }
           if (PC_FindHashedDefine(source.definehash, t.string)) {
@@ -22365,7 +23167,7 @@
             error = 1
             break
           } else {
-            v = new value_t()
+            v = PC_AllocValue(numvalues)
             numvalues = numvalues + 1
           }
           if (negativevalue) {
@@ -22498,7 +23300,7 @@
               error = 1
               break
             } else {
-              o = new operator_t()
+              o = PC_AllocOperator(numoperators)
               numoperators = numoperators + 1
             }
             o.operator = t.subtype
@@ -22731,9 +23533,14 @@
     return null
   }
 
+  // JS: the token of PC_Evaluate, made once (C has it on the stack): it reads
+  // the source with PC_ReadLine only, so it is never called again before it
+  // returns
+  var pc_evaluateToken = new token_t()
+
   // JS: returns { intvalue, floatvalue }, or null where C returns qfalse
   function PC_Evaluate(source, integer) {
-    var token = new token_t()
+    var token = pc_evaluateToken
     var firsttoken
     var lasttoken
     var t
@@ -22742,6 +23549,8 @@
     var defined = false
     var result
 
+    // JS: cleared as a new token_t
+    token_clear(token)
     //
     if (!PC_ReadLine(source, token)) {
       SourceError(source, "no value after #if/#elif")
@@ -22814,11 +23623,16 @@
     return result
   }
 
+  // JS: the token of PC_DollarEvaluate, made once (C has it on the stack): it
+  // reads the source with PC_ReadSourceToken only, so it is never called again
+  // before it returns
+  var pc_dollarEvaluateToken = new token_t()
+
   // JS: returns { intvalue, floatvalue }, or null where C returns qfalse
   function PC_DollarEvaluate(source, integer) {
     var indent
     var defined = false
-    var token = new token_t()
+    var token = pc_dollarEvaluateToken
     var firsttoken
     var lasttoken
     var t
@@ -22826,6 +23640,8 @@
     var define
     var result
 
+    // JS: cleared as a new token_t
+    token_clear(token)
     //
     if (!PC_ReadSourceToken(source, token)) {
       SourceError(source, "no leading ( after $evalint/$evalfloat")
@@ -23043,10 +23859,18 @@
     new directive_t("evalfloat", PC_Directive_evalfloat),
   ]
 
+  // JS: the token of PC_ReadDirective, made once (C has it on the stack). A
+  // directive can call it again (a #define with parameters,
+  // PC_Directive_define, through PC_CheckTokenString and PC_ReadToken), but
+  // only after it is done with its token
+  var pc_readDirectiveToken = new token_t()
+
   function PC_ReadDirective(source) {
-    var token = new token_t()
+    var token = pc_readDirectiveToken
     var i
 
+    // JS: cleared as a new token_t
+    token_clear(token)
     //read the directive name
     if (!PC_ReadSourceToken(source, token)) {
       SourceError(source, "found # without name")
@@ -23071,14 +23895,21 @@
     return false
   }
 
+  // JS: the token of PC_DollarDirective_evalint and PC_DollarDirective_evalfloat,
+  // made once (C has it on the stack): they read the source with
+  // PC_DollarEvaluate only, so they are never called again before they return
+  var pc_dollarDirectiveToken = new token_t()
+
   function PC_DollarDirective_evalint(source) {
     var value
-    var token = new token_t()
+    var token = pc_dollarDirectiveToken
 
     value = PC_DollarEvaluate(source, true)
     if (!value) {
       return false
     }
+    // JS: cleared as a new token_t
+    token_clear(token)
     //
     token.line = source.scriptstack.line
     token.whitespace_p = source.scriptstack.script_p
@@ -23101,12 +23932,14 @@
 
   function PC_DollarDirective_evalfloat(source) {
     var value
-    var token = new token_t()
+    var token = pc_dollarDirectiveToken
 
     value = PC_DollarEvaluate(source, false)
     if (!value) {
       return false
     }
+    // JS: cleared as a new token_t
+    token_clear(token)
     token.line = source.scriptstack.line
     token.whitespace_p = source.scriptstack.script_p
     token.endwhitespace_p = source.scriptstack.script_p
@@ -23132,10 +23965,17 @@
     new directive_t("evalfloat", PC_DollarDirective_evalfloat),
   ]
 
+  // JS: the token of PC_ReadDollarDirective, made once (C has it on the
+  // stack): the dollar directives read the source with PC_DollarEvaluate only,
+  // so it is never called again before it returns
+  var pc_readDollarDirectiveToken = new token_t()
+
   function PC_ReadDollarDirective(source) {
-    var token = new token_t()
+    var token = pc_readDollarDirectiveToken
     var i
 
+    // JS: cleared as a new token_t
+    token_clear(token)
     //read the directive name
     if (!PC_ReadSourceToken(source, token)) {
       SourceError(source, "found $ without name")
@@ -23161,10 +24001,19 @@
     return false
   }
 
+  // JS: the newtoken of PC_ReadToken, made once for each depth of its
+  // recursion (C has one on the stack of each call): a call that reads into
+  // its newtoken counts in pc_readTokenDepth, so that a call made meanwhile
+  // (the next string, or a #define with parameters, PC_Directive_define,
+  // through PC_CheckTokenString) takes the next one
+  var pc_readTokenNewtokens = []
+  var pc_readTokenDepth = 0
+
   //read a token from the source
   function PC_ReadToken(source, token) {
     var define
     var newtoken
+    var read
 
     for (;;) {
       if (!PC_ReadSourceToken(source, token)) {
@@ -23187,8 +24036,18 @@
       }
       // recursively concatenate strings that are behind each other still resolving defines
       if (token.type === TT_STRING) {
-        newtoken = new token_t()
-        if (PC_ReadToken(source, newtoken)) {
+        // JS: made once for this depth, cleared as a new token_t
+        newtoken = pc_readTokenNewtokens[pc_readTokenDepth]
+        if (newtoken) {
+          token_clear(newtoken)
+        } else {
+          newtoken = new token_t()
+          pc_readTokenNewtokens[pc_readTokenDepth] = newtoken
+        }
+        pc_readTokenDepth = pc_readTokenDepth + 1
+        read = PC_ReadToken(source, newtoken)
+        pc_readTokenDepth = pc_readTokenDepth - 1
+        if (read) {
           if (newtoken.type === TT_STRING) {
             token.string = token.string.substring(0, token.string.length - 1)
             if (
@@ -23228,10 +24087,17 @@
     }
   }
 
+  // JS: the token of PC_ExpectTokenString, made once (C has it on the stack):
+  // only the loaders of the botlib call PC_ExpectTokenString, so it is never
+  // called again before it returns
+  var pc_expectTokenStringToken = new token_t()
+
   //expect a certain token
   function PC_ExpectTokenString(source, string) {
-    var token = new token_t()
+    var token = pc_expectTokenStringToken
 
+    // JS: cleared as a new token_t
+    token_clear(token)
     if (!PC_ReadToken(source, token)) {
       SourceError(source, "couldn't find expected %s", string)
       return false
@@ -23322,11 +24188,29 @@
     }
   }
 
+  // JS: the tok of PC_CheckTokenString, made once for each depth of its calls
+  // (C has one on the stack of each call): PC_ReadToken can call it again (a
+  // #define with parameters, PC_Directive_define), while tok is in use
+  var pc_checkTokenStringToks = []
+  var pc_checkTokenStringDepth = 0
+
   //returns true when the token is available
   function PC_CheckTokenString(source, string) {
-    var tok = new token_t()
+    var tok
+    var read
 
-    if (!PC_ReadToken(source, tok)) {
+    // JS: made once for this depth, cleared as a new token_t
+    tok = pc_checkTokenStringToks[pc_checkTokenStringDepth]
+    if (tok) {
+      token_clear(tok)
+    } else {
+      tok = new token_t()
+      pc_checkTokenStringToks[pc_checkTokenStringDepth] = tok
+    }
+    pc_checkTokenStringDepth = pc_checkTokenStringDepth + 1
+    read = PC_ReadToken(source, tok)
+    pc_checkTokenStringDepth = pc_checkTokenStringDepth - 1
+    if (!read) {
       return false
     }
     //if the token is available
@@ -26015,9 +26899,12 @@
   var bspworld = new bsp_t()
 
   // traces axial boxes of any size through the world
-  // JS: returns a new bsp_trace_t (C returns the structure by value)
-  function AAS_Trace(start, mins, maxs, end, passent, contentmask) {
-    var bsptrace = new bsp_trace_t()
+  // JS: returns a new bsp_trace_t (C returns the structure by value), or fills
+  // result and returns it: the callers of every frame of the bots give the
+  // bsp_trace_t they keep the result in, made once and filled by this function
+  // only (botimport.Trace writes every field C reads)
+  function AAS_Trace(start, mins, maxs, end, passent, contentmask, result) {
+    var bsptrace = result ? result : new bsp_trace_t()
     botimport.Trace(bsptrace, start, mins, maxs, end, passent, contentmask)
     return bsptrace
   }
@@ -26026,6 +26913,10 @@
   function AAS_PointContents(point) {
     return botimport.PointContents(point)
   }
+
+  // JS: the local enttrace of AAS_EntityCollision, made once: it never calls
+  // itself, and botimport.EntityTrace writes every field C reads
+  var AAS_EntityCollision_enttrace = new bsp_trace_t()
 
   function AAS_EntityCollision(
     entnum,
@@ -26036,7 +26927,7 @@
     contentmask,
     trace
   ) {
-    var enttrace = new bsp_trace_t()
+    var enttrace = AAS_EntityCollision_enttrace
 
     botimport.EntityTrace(
       enttrace,
@@ -26335,19 +27226,24 @@
 
   var numaaslinks = 0
 
+  // JS: the tables boxmins and boxmaxs of AAS_PresenceTypeBoundingBox, made
+  // once: C fills them on its stack in every call, and they are only read
+  //bounding box size for each presence type
+  var AAS_PresenceTypeBoundingBox_boxmins = [
+    [0, 0, 0],
+    [-15, -15, -24],
+    [-15, -15, -24],
+  ]
+  var AAS_PresenceTypeBoundingBox_boxmaxs = [
+    [0, 0, 0],
+    [15, 15, 32],
+    [15, 15, 8],
+  ]
+
   function AAS_PresenceTypeBoundingBox(presencetype, mins, maxs) {
     var index
-    //bounding box size for each presence type
-    var boxmins = [
-      [0, 0, 0],
-      [-15, -15, -24],
-      [-15, -15, -24],
-    ]
-    var boxmaxs = [
-      [0, 0, 0],
-      [15, 15, 32],
-      [15, 15, 8],
-    ]
+    var boxmins = AAS_PresenceTypeBoundingBox_boxmins
+    var boxmaxs = AAS_PresenceTypeBoundingBox_boxmaxs
 
     if (presencetype === PRESENCE_NORMAL) {
       index = 1
@@ -26605,6 +27501,14 @@
     return DotProduct(v1, v2)
   }
 
+  // JS: the locals boxmins, boxmaxs and bsptrace of AAS_AreaEntityCollision,
+  // made once: the traces of the bots call it for every area they cross, and
+  // it never calls itself. C clears bsptrace and sets its fraction; its other
+  // fields are only read after AAS_EntityCollision copied a whole trace into it
+  var AAS_AreaEntityCollision_boxmins = [0, 0, 0]
+  var AAS_AreaEntityCollision_boxmaxs = [0, 0, 0]
+  var AAS_AreaEntityCollision_bsptrace = new bsp_trace_t()
+
   function AAS_AreaEntityCollision(
     areanum,
     start,
@@ -26614,10 +27518,10 @@
     trace
   ) {
     var collision
-    var boxmins = [0, 0, 0]
-    var boxmaxs = [0, 0, 0]
+    var boxmins = AAS_AreaEntityCollision_boxmins
+    var boxmaxs = AAS_AreaEntityCollision_boxmaxs
     var link
-    var bsptrace = new bsp_trace_t() //make compiler happy
+    var bsptrace = AAS_AreaEntityCollision_bsptrace //make compiler happy
 
     AAS_PresenceTypeBoundingBox(presencetype, boxmins, boxmaxs)
 
@@ -26655,20 +27559,30 @@
     return false
   }
 
+  // JS: the local vectors of AAS_TraceClientBBox, made once like its trace
+  // stack (it never calls itself); each is written before it is read
+  var AAS_TraceClientBBox_cur_start = [0, 0, 0]
+  var AAS_TraceClientBBox_cur_end = [0, 0, 0]
+  var AAS_TraceClientBBox_cur_mid = [0, 0, 0]
+  var AAS_TraceClientBBox_v1 = [0, 0, 0]
+  var AAS_TraceClientBBox_v2 = [0, 0, 0]
+
   // recursive subdivision of the line by the BSP tree.
-  // JS: returns a new aas_trace_t (C returns the structure by value)
-  function AAS_TraceClientBBox(start, end, presencetype, passent) {
+  // JS: returns a new aas_trace_t (C returns the structure by value), or
+  // clears and fills result and returns it: the callers of every frame of the
+  // bots give the aas_trace_t they keep the result in, made once
+  function AAS_TraceClientBBox(start, end, presencetype, passent, result) {
     var side
     var nodenum
     var tmpplanenum
     var front
     var back
     var frac
-    var cur_start = [0, 0, 0]
-    var cur_end = [0, 0, 0]
-    var cur_mid = [0, 0, 0]
-    var v1 = [0, 0, 0]
-    var v2 = [0, 0, 0]
+    var cur_start = AAS_TraceClientBBox_cur_start
+    var cur_end = AAS_TraceClientBBox_cur_end
+    var cur_mid = AAS_TraceClientBBox_cur_mid
+    var v1 = AAS_TraceClientBBox_v1
+    var v2 = AAS_TraceClientBBox_v2
     var tracestack = aas_tracestack_bbox
     var tstack_p
     var tstack
@@ -26677,7 +27591,12 @@
     var trace
 
     //clear the trace structure
-    trace = new aas_trace_t()
+    if (result) {
+      trace = result
+      aas_trace_clear(trace)
+    } else {
+      trace = new aas_trace_t()
+    }
 
     if (!aasworld.loaded) {
       return trace
@@ -26903,6 +27822,12 @@
     // return trace;
   }
 
+  // JS: the local vectors of AAS_TraceAreas, made once like its trace stack
+  // (it never calls itself); each is written before it is read
+  var AAS_TraceAreas_cur_start = [0, 0, 0]
+  var AAS_TraceAreas_cur_end = [0, 0, 0]
+  var AAS_TraceAreas_cur_mid = [0, 0, 0]
+
   // recursive subdivision of the line by the BSP tree.
   // JS: areas is an array the callee fills, points an array of vec3_t arrays
   // or null
@@ -26914,9 +27839,9 @@
     var front
     var back
     var frac
-    var cur_start = [0, 0, 0]
-    var cur_end = [0, 0, 0]
-    var cur_mid = [0, 0, 0]
+    var cur_start = AAS_TraceAreas_cur_start
+    var cur_end = AAS_TraceAreas_cur_end
+    var cur_mid = AAS_TraceAreas_cur_mid
     var tracestack = aas_tracestack_areas
     var tstack_p
     var tstack
@@ -27280,15 +28205,19 @@
     )
   }
 
+  // JS: the local corners of AAS_BoxOnPlaneSide2, made once: it is called for
+  // every node an entity is linked through; both corners are written first
+  var AAS_BoxOnPlaneSide2_corners = [
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+
   function AAS_BoxOnPlaneSide2(absmins, absmaxs, p) {
     var i
     var sides
     var dist1
     var dist2
-    var corners = [
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
+    var corners = AAS_BoxOnPlaneSide2_corners
 
     // JS: in float like C (Q_fround): which areas a box touching a plane is
     // linked to depends on it
@@ -27464,11 +28393,18 @@
     return areas
   }
 
+  // JS: the local vectors of AAS_LinkEntityClientBBox, made once: it never
+  // calls itself, and AAS_AASLinkEntity does not keep them
+  var AAS_LinkEntityClientBBox_mins = [0, 0, 0]
+  var AAS_LinkEntityClientBBox_maxs = [0, 0, 0]
+  var AAS_LinkEntityClientBBox_newabsmins = [0, 0, 0]
+  var AAS_LinkEntityClientBBox_newabsmaxs = [0, 0, 0]
+
   function AAS_LinkEntityClientBBox(absmins, absmaxs, entnum, presencetype) {
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
-    var newabsmins = [0, 0, 0]
-    var newabsmaxs = [0, 0, 0]
+    var mins = AAS_LinkEntityClientBBox_mins
+    var maxs = AAS_LinkEntityClientBBox_maxs
+    var newabsmins = AAS_LinkEntityClientBBox_newabsmins
+    var newabsmaxs = AAS_LinkEntityClientBBox_newabsmaxs
 
     AAS_PresenceTypeBoundingBox(presencetype, mins, maxs)
     VectorSubtract(absmins, maxs, newabsmins)
@@ -27569,12 +28505,17 @@
   var aasentity_ET_MISSILE = 3 // was ET_MISSILE in C
   var aasentity_ET_MOVER = 4 // was ET_MOVER in C
 
+  // JS: the locals absmins and absmaxs of AAS_UpdateEntity, made once: it runs
+  // for every entity in every frame of the bots, and never calls itself
+  var AAS_UpdateEntity_absmins = [0, 0, 0]
+  var AAS_UpdateEntity_absmaxs = [0, 0, 0]
+
   // state may be null to unlink the entity
   function AAS_UpdateEntity(entnum, state) {
     var relink
     var ent
-    var absmins = [0, 0, 0]
-    var absmaxs = [0, 0, 0]
+    var absmins = AAS_UpdateEntity_absmins
+    var absmaxs = AAS_UpdateEntity_absmaxs
 
     if (!aasworld.loaded) {
       botimport.Print(PRT_MESSAGE, "AAS_UpdateEntity: not loaded\n")
@@ -27997,13 +28938,22 @@
     aassettings.rs_maxjumpfallheight = LibVarValue("rs_maxjumpfallheight", "450")
   }
 
+  // JS: the locals of AAS_AgainstLadder, AAS_OnGround and AAS_Swimming, made
+  // once: the bots call them in every frame, none of them calls itself, each
+  // vector is written before it is read and up is only read
+  var AAS_AgainstLadder_org = [0, 0, 0]
+  var AAS_OnGround_end = [0, 0, 0]
+  var AAS_OnGround_up = [0, 0, 1]
+  var AAS_OnGround_trace = new aas_trace_t()
+  var AAS_Swimming_testorg = [0, 0, 0]
+
   // returns qtrue if the bot is against a ladder
   function AAS_AgainstLadder(origin) {
     var areanum
     var i
     var facenum
     var side
-    var org = [0, 0, 0]
+    var org = AAS_AgainstLadder_org
     var plane
     var face
     var area
@@ -28062,15 +29012,15 @@
 
   // returns qtrue if the bot is on the ground
   function AAS_OnGround(origin, presencetype, passent) {
-    var trace
-    var end = [0, 0, 0]
-    var up = [0, 0, 1]
+    var trace = AAS_OnGround_trace
+    var end = AAS_OnGround_end
+    var up = AAS_OnGround_up
     var plane
 
     VectorCopy(origin, end)
     end[2] = end[2] - 10
 
-    trace = AAS_TraceClientBBox(origin, end, presencetype, passent)
+    AAS_TraceClientBBox(origin, end, presencetype, passent, trace)
 
     //if in solid
     if (trace.startsolid) {
@@ -28095,7 +29045,7 @@
 
   // returns qtrue if a bot at the given position is swimming
   function AAS_Swimming(origin) {
-    var testorg = [0, 0, 0]
+    var testorg = AAS_Swimming_testorg
 
     VectorCopy(origin, testorg)
     testorg[2] = testorg[2] - 2
@@ -28371,6 +29321,40 @@
   //            stopevent    : events that stop the prediction
   //            stopareanum  : stop as soon as entered this area
   // Returns:   aas_clientmove_t
+
+  // JS: an array of count numbers, or of count vectors, for the arrays that C
+  // keeps on the stack and are made once below
+  function AAS_MoveArray(count, vectors) {
+    var a = []
+    var i
+
+    for (i = 0; i < count; i++) {
+      a.push(vectors ? [0, 0, 0] : 0)
+    }
+    return a
+  }
+
+  // JS: the locals of AAS_ClientMovementPrediction, made once: the bots
+  // predict their moves in every frame, and it never calls itself. Each is
+  // written before it is read; trace is cleared where C clears it, and up is
+  // only read
+  var AAS_ClientMovementPrediction_areas = AAS_MoveArray(20, false)
+  var AAS_ClientMovementPrediction_points = AAS_MoveArray(20, true)
+  var AAS_ClientMovementPrediction_org = [0, 0, 0]
+  var AAS_ClientMovementPrediction_end = [0, 0, 0]
+  var AAS_ClientMovementPrediction_feet = [0, 0, 0]
+  var AAS_ClientMovementPrediction_start = [0, 0, 0]
+  var AAS_ClientMovementPrediction_stepend = [0, 0, 0]
+  var AAS_ClientMovementPrediction_lastorg = [0, 0, 0]
+  var AAS_ClientMovementPrediction_wishdir = [0, 0, 0]
+  var AAS_ClientMovementPrediction_frame_test_vel = [0, 0, 0]
+  var AAS_ClientMovementPrediction_old_frame_test_vel = [0, 0, 0]
+  var AAS_ClientMovementPrediction_left_test_vel = [0, 0, 0]
+  var AAS_ClientMovementPrediction_up = [0, 0, 1]
+  var AAS_ClientMovementPrediction_trace = new aas_trace_t()
+  var AAS_ClientMovementPrediction_steptrace = new aas_trace_t()
+  var AAS_ClientMovementPrediction_gaptrace = new aas_trace_t()
+
   function AAS_ClientMovementPrediction(
     move,
     entnum,
@@ -28420,30 +29404,25 @@
     var event
     var jump_frame
     var areanum
-    var areas = []
+    var areas = AAS_ClientMovementPrediction_areas
     var numareas
-    var points = []
-    var org = [0, 0, 0]
-    var end = [0, 0, 0]
-    var feet = [0, 0, 0]
-    var start = [0, 0, 0]
-    var stepend = [0, 0, 0]
-    var lastorg = [0, 0, 0]
-    var wishdir = [0, 0, 0]
-    var frame_test_vel = [0, 0, 0]
-    var old_frame_test_vel = [0, 0, 0]
-    var left_test_vel = [0, 0, 0]
-    var up = [0, 0, 1]
+    var points = AAS_ClientMovementPrediction_points
+    var org = AAS_ClientMovementPrediction_org
+    var end = AAS_ClientMovementPrediction_end
+    var feet = AAS_ClientMovementPrediction_feet
+    var start = AAS_ClientMovementPrediction_start
+    var stepend = AAS_ClientMovementPrediction_stepend
+    var lastorg = AAS_ClientMovementPrediction_lastorg
+    var wishdir = AAS_ClientMovementPrediction_wishdir
+    var frame_test_vel = AAS_ClientMovementPrediction_frame_test_vel
+    var old_frame_test_vel = AAS_ClientMovementPrediction_old_frame_test_vel
+    var left_test_vel = AAS_ClientMovementPrediction_left_test_vel
+    var up = AAS_ClientMovementPrediction_up
     var plane
     var plane2
-    var trace
-    var steptrace
-    var gaptrace
-
-    for (i = 0; i < 20; i++) {
-      areas.push(0)
-      points.push([0, 0, 0])
-    }
+    var trace = AAS_ClientMovementPrediction_trace
+    var steptrace = AAS_ClientMovementPrediction_steptrace
+    var gaptrace = AAS_ClientMovementPrediction_gaptrace
 
     if (frametime <= 0) {
       frametime = 0.1
@@ -28465,7 +29444,7 @@
     phys_jumpvel = aassettings.phys_jumpvel * frametime
     //
     aas_clientmove_clear(move)
-    trace = new aas_trace_t()
+    aas_trace_clear(trace)
     //start at the current origin
     VectorCopy(origin, org)
     org[2] = org[2] + 0.25
@@ -28556,7 +29535,7 @@
       do {
         VectorAdd(org, left_test_vel, end)
         //trace a bounding box
-        trace = AAS_TraceClientBBox(org, end, presencetype, entnum)
+        AAS_TraceClientBBox(org, end, presencetype, entnum, trace)
         //
         //#ifdef AAS_MOVE_DEBUG
         if (visualize) {
@@ -28687,7 +29666,7 @@
             VectorMA(org, -0.25, plane.normal, start)
             VectorCopy(start, stepend)
             start[2] = start[2] + phys_maxstep
-            steptrace = AAS_TraceClientBBox(start, stepend, presencetype, entnum)
+            AAS_TraceClientBBox(start, stepend, presencetype, entnum, steptrace)
             //
             if (!steptrace.startsolid) {
               plane2 = AAS_PlaneFromNum(steptrace.planenum)
@@ -28856,7 +29835,7 @@
         VectorCopy(org, start)
         VectorCopy(start, end)
         end[2] = end[2] - (48 + aassettings.phys_maxbarrier)
-        gaptrace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, -1)
+        AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, -1, gaptrace)
         //if solid is found the bot cannot walk any further and will not fall into a gap
         if (!gaptrace.startsolid) {
           //if it is a gap (lower than one step height)
@@ -28890,6 +29869,11 @@
     return true
   }
 
+  // JS: the locals mins and maxs of AAS_PredictClientMovement, made once (see
+  // there)
+  var AAS_PredictClientMovement_mins = [0, 0, 0]
+  var AAS_PredictClientMovement_maxs = [0, 0, 0]
+
   function AAS_PredictClientMovement(
     move,
     entnum,
@@ -28906,9 +29890,9 @@
     visualize
   ) {
     // JS: zero filled (C leaves them uninitialized, they are only used with
-    // SE_HITBOUNDINGBOX)
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
+    // SE_HITBOUNDINGBOX), made once: they are only read
+    var mins = AAS_PredictClientMovement_mins
+    var maxs = AAS_PredictClientMovement_maxs
     return AAS_ClientMovementPrediction(
       move,
       entnum,
@@ -34193,10 +35177,13 @@
     }
   }
 
+  // JS: the local dir of AAS_AreaTravelTime, made once (it is written first)
+  var AAS_AreaTravelTime_dir = [0, 0, 0]
+
   function AAS_AreaTravelTime(areanum, start, end) {
     var intdist
     var dist
-    var dir = [0, 0, 0]
+    var dir = AAS_AreaTravelTime_dir
 
     VectorSubtract(start, end, dir)
     dist = VectorLength(dir)
@@ -35573,10 +36560,19 @@
     return true
   }
 
-  function AAS_AreaTravelTimeToGoalArea(areanum, origin, goalareanum, travelflags) {
-    var traveltime = [0]
-    var reachnum = [0]
+  // JS: the outputs traveltime and reachnum of AAS_AreaRouteToGoalArea for
+  // AAS_AreaTravelTimeToGoalArea, made once (one element arrays, set to 0 in
+  // every call as a new one): the bots call it for every goal they weigh, and
+  // AAS_AreaRouteToGoalArea never comes back to it
+  var AAS_AreaTravelTimeToGoalArea_traveltime = [0]
+  var AAS_AreaTravelTimeToGoalArea_reachnum = [0]
 
+  function AAS_AreaTravelTimeToGoalArea(areanum, origin, goalareanum, travelflags) {
+    var traveltime = AAS_AreaTravelTimeToGoalArea_traveltime
+    var reachnum = AAS_AreaTravelTimeToGoalArea_reachnum
+
+    traveltime[0] = 0
+    reachnum[0] = 0
     if (
       AAS_AreaRouteToGoalArea(
         areanum,
@@ -44269,14 +45265,23 @@
     return true
   }
 
+  // JS: made once; each is written before it is read (the safety vectors are
+  // only read)
+  var BotTouchingGoal_boxmins = [0, 0, 0]
+  var BotTouchingGoal_boxmaxs = [0, 0, 0]
+  var BotTouchingGoal_absmins = [0, 0, 0]
+  var BotTouchingGoal_absmaxs = [0, 0, 0]
+  var BotTouchingGoal_safety_maxs = [0, 0, 0] //{4, 4, 10};
+  var BotTouchingGoal_safety_mins = [0, 0, 0] //{-4, -4, 0};
+
   function BotTouchingGoal(origin, goal) {
     var i
-    var boxmins = [0, 0, 0]
-    var boxmaxs = [0, 0, 0]
-    var absmins = [0, 0, 0]
-    var absmaxs = [0, 0, 0]
-    var safety_maxs = [0, 0, 0] //{4, 4, 10};
-    var safety_mins = [0, 0, 0] //{-4, -4, 0};
+    var boxmins = BotTouchingGoal_boxmins
+    var boxmaxs = BotTouchingGoal_boxmaxs
+    var absmins = BotTouchingGoal_absmins
+    var absmaxs = BotTouchingGoal_absmaxs
+    var safety_maxs = BotTouchingGoal_safety_maxs
+    var safety_mins = BotTouchingGoal_safety_mins
 
     AAS_PresenceTypeBoundingBox(PRESENCE_NORMAL, boxmins, boxmaxs)
     VectorSubtract(goal.mins, boxmaxs, absmins)
@@ -44295,10 +45300,16 @@
     return true
   }
 
+  // JS: made once; AAS_EntityInfo fills every field of entinfo, middle is
+  // written before it is read, and AAS_Trace fills the trace
+  var BotItemGoalInVisButNotVisible_entinfo = new aas_entityinfo_t()
+  var BotItemGoalInVisButNotVisible_middle = [0, 0, 0]
+  var BotItemGoalInVisButNotVisible_trace = new bsp_trace_t()
+
   function BotItemGoalInVisButNotVisible(viewer, eye, _viewangles, goal) {
-    var entinfo = new aas_entityinfo_t()
+    var entinfo = BotItemGoalInVisButNotVisible_entinfo
     var trace
-    var middle = [0, 0, 0]
+    var middle = BotItemGoalInVisButNotVisible_middle
 
     if (!(goal.flags & GFL_ITEM)) {
       return false
@@ -44308,7 +45319,15 @@
     VectorScale(middle, 0.5, middle)
     VectorAdd(goal.origin, middle, middle)
     //
-    trace = AAS_Trace(eye, null, null, middle, viewer, CONTENTS_SOLID)
+    trace = AAS_Trace(
+      eye,
+      null,
+      null,
+      middle,
+      viewer,
+      CONTENTS_SOLID,
+      BotItemGoalInVisButNotVisible_trace
+    )
     //if the goal middle point is visible
     if (trace.fraction >= 1) {
       //the goal entity number doesn't have to be valid
@@ -44784,26 +45803,30 @@
     return diff
   }
 
+  // JS: made once: the int areas[10] and vec3_t points[10] the area traces
+  // fill (only the areas and points they return are read), v and end are
+  // written before they are read
+  var BotFuzzyPointReachabilityArea_areas = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  var BotFuzzyPointReachabilityArea_points = AAS_MoveArray(10, true)
+  var BotFuzzyPointReachabilityArea_v = [0, 0, 0]
+  var BotFuzzyPointReachabilityArea_end = [0, 0, 0]
+
   function BotFuzzyPointReachabilityArea(origin) {
     var firstareanum
     var j
     var x
     var y
     var z
-    var areas = []
+    var areas = BotFuzzyPointReachabilityArea_areas
     var numareas
     var areanum
     var bestareanum
     var dist
     var bestdist
-    var points = []
-    var v = [0, 0, 0]
-    var end = [0, 0, 0]
+    var points = BotFuzzyPointReachabilityArea_points
+    var v = BotFuzzyPointReachabilityArea_v
+    var end = BotFuzzyPointReachabilityArea_end
 
-    // JS: the vec3_t points[10] the area traces fill
-    for (j = 0; j < 10; j++) {
-      points[j] = [0, 0, 0]
-    }
     firstareanum = 0
     areanum = AAS_PointAreaNum(origin)
     if (areanum) {
@@ -44852,17 +45875,29 @@
     return firstareanum
   }
 
+  // JS: made once; AAS_ReachabilityFromNum fills every field of reach before
+  // it is read, the vectors are written before they are read (up is only
+  // read), and AAS_Trace and AAS_TraceClientBBox fill the traces
+  var BotReachabilityArea_reach = new aas_reachability_t()
+  var BotReachabilityArea_org = [0, 0, 0]
+  var BotReachabilityArea_end = [0, 0, 0]
+  var BotReachabilityArea_mins = [0, 0, 0]
+  var BotReachabilityArea_maxs = [0, 0, 0]
+  var BotReachabilityArea_up = [0, 0, 1]
+  var BotReachabilityArea_bsptrace = new bsp_trace_t()
+  var BotReachabilityArea_trace = new aas_trace_t()
+
   function BotReachabilityArea(origin, client) {
     var modelnum
     var modeltype
     var reachnum
     var areanum
-    var reach = new aas_reachability_t()
-    var org = [0, 0, 0]
-    var end = [0, 0, 0]
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
-    var up = [0, 0, 1]
+    var reach = BotReachabilityArea_reach
+    var org = BotReachabilityArea_org
+    var end = BotReachabilityArea_end
+    var mins = BotReachabilityArea_mins
+    var maxs = BotReachabilityArea_maxs
+    var up = BotReachabilityArea_up
     var bsptrace
     var trace
 
@@ -44875,7 +45910,8 @@
       maxs,
       end,
       client,
-      CONTENTS_SOLID | CONTENTS_PLAYERCLIP
+      CONTENTS_SOLID | CONTENTS_PLAYERCLIP,
+      BotReachabilityArea_bsptrace
     )
     if (
       !bsptrace.startsolid &&
@@ -44914,7 +45950,13 @@
       VectorCopy(origin, org)
       VectorCopy(org, end)
       end[2] = end[2] - 800
-      trace = AAS_TraceClientBBox(org, end, PRESENCE_CROUCH, -1)
+      trace = AAS_TraceClientBBox(
+        org,
+        end,
+        PRESENCE_CROUCH,
+        -1,
+        BotReachabilityArea_trace
+      )
       if (!trace.startsolid) {
         VectorCopy(trace.endpos, org)
       }
@@ -45050,11 +46092,19 @@
     }
   }
 
+  // JS: made once; each is written before it is read (up is only read), and
+  // AAS_Trace fills the trace
+  var BotOnTopOfEntity_mins = [0, 0, 0]
+  var BotOnTopOfEntity_maxs = [0, 0, 0]
+  var BotOnTopOfEntity_end = [0, 0, 0]
+  var BotOnTopOfEntity_up = [0, 0, 1]
+  var BotOnTopOfEntity_trace = new bsp_trace_t()
+
   function BotOnTopOfEntity(ms) {
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
-    var end = [0, 0, 0]
-    var up = [0, 0, 1]
+    var mins = BotOnTopOfEntity_mins
+    var maxs = BotOnTopOfEntity_maxs
+    var end = BotOnTopOfEntity_end
+    var up = BotOnTopOfEntity_up
     var trace
 
     AAS_PresenceTypeBoundingBox(ms.presencetype, mins, maxs)
@@ -45065,7 +46115,8 @@
       maxs,
       end,
       ms.entitynum,
-      CONTENTS_SOLID | CONTENTS_PLAYERCLIP
+      CONTENTS_SOLID | CONTENTS_PLAYERCLIP,
+      BotOnTopOfEntity_trace
     )
     if (
       !trace.startsolid &&
@@ -45270,6 +46321,9 @@
     ms.numavoidspots = ms.numavoidspots + 1
   }
 
+  // JS: made once; AAS_ReachabilityFromNum fills every field before it is read
+  var BotGetReachabilityToGoal_reach = new aas_reachability_t()
+
   // JS: flags is a one element array the function ors
   // MOVERESULT_BLOCKEDBYAVOIDSPOT into (C int *flags), or null where C passes
   // NULL; avoidspots may be null when numavoidspots is 0
@@ -45292,7 +46346,7 @@
     var besttime
     var bestreachnum
     var reachnum
-    var reach = new aas_reachability_t()
+    var reach = BotGetReachabilityToGoal_reach
 
     //if not in a valid area
     if (!areanum) {
@@ -45362,9 +46416,12 @@
     return bestreachnum
   }
 
+  // JS: made once; written before it is read
+  var BotAddToTarget_dir = [0, 0, 0]
+
   // JS: dist is a one element array the function reads and updates (C float *)
   function BotAddToTarget(start, end, maxdist, dist, target) {
-    var dir = [0, 0, 0]
+    var dir = BotAddToTarget_dir
     var curdist
 
     VectorSubtract(end, start, dir)
@@ -45380,13 +46437,19 @@
     }
   }
 
+  // JS: made once; AAS_ReachabilityFromNum fills every field of reach before
+  // it is read, end and dist are written before they are read
+  var BotMovementViewTarget_reach = new aas_reachability_t()
+  var BotMovementViewTarget_end = [0, 0, 0]
+  var BotMovementViewTarget_dist = [0]
+
   function BotMovementViewTarget(movestate, goal, travelflags, lookahead, target) {
-    var reach = new aas_reachability_t()
+    var reach = BotMovementViewTarget_reach
     var reachnum
     var lastareanum
     var ms
-    var end = [0, 0, 0]
-    var dist = [0] // JS: one element array for BotAddToTarget
+    var end = BotMovementViewTarget_end
+    var dist = BotMovementViewTarget_dist // JS: one element array for BotAddToTarget
 
     ms = BotMoveStateFromHandle(movestate)
     if (!ms) {
@@ -45452,6 +46515,9 @@
     return false
   }
 
+  // JS: made once; AAS_Trace fills it
+  var BotVisible_trace = new bsp_trace_t()
+
   function BotVisible(ent, eye, target) {
     var trace
 
@@ -45461,7 +46527,8 @@
       null,
       target,
       ent,
-      CONTENTS_SOLID | CONTENTS_PLAYERCLIP
+      CONTENTS_SOLID | CONTENTS_PLAYERCLIP,
+      BotVisible_trace
     )
     if (trace.fraction >= 1) {
       return true
@@ -45469,16 +46536,25 @@
     return false
   }
 
+  // JS: made once; AAS_ReachabilityFromNum fills every field of reach before
+  // it is read, the avoid arrays are set to 0 below, end is written before it
+  // is read
+  var BotPredictVisiblePosition_reach = new aas_reachability_t()
+  var BotPredictVisiblePosition_avoidreach = []
+  var BotPredictVisiblePosition_avoidreachtimes = []
+  var BotPredictVisiblePosition_avoidreachtries = []
+  var BotPredictVisiblePosition_end = [0, 0, 0]
+
   function BotPredictVisiblePosition(origin, areanum, goal, travelflags, target) {
-    var reach = new aas_reachability_t()
+    var reach = BotPredictVisiblePosition_reach
     var reachnum
     var lastgoalareanum
     var lastareanum
     var i
-    var avoidreach = []
-    var avoidreachtimes = []
-    var avoidreachtries = []
-    var end = [0, 0, 0]
+    var avoidreach = BotPredictVisiblePosition_avoidreach
+    var avoidreachtimes = BotPredictVisiblePosition_avoidreachtimes
+    var avoidreachtries = BotPredictVisiblePosition_avoidreachtries
+    var end = BotPredictVisiblePosition_end
 
     //if the bot has no goal or no last reachability
     if (!goal) {
@@ -45570,11 +46646,17 @@
     bottomcenter[2] = reach.start[2]
   }
 
+  // JS: made once; start and end are written before they are read, and the
+  // trace is the result of AAS_TraceClientBBox, which clears it and fills it
+  var BotGapDistance_start = [0, 0, 0]
+  var BotGapDistance_end = [0, 0, 0]
+  var BotGapDistance_trace = new aas_trace_t()
+
   function BotGapDistance(origin, hordir, entnum) {
     var dist
     var startz
-    var start = [0, 0, 0]
-    var end = [0, 0, 0]
+    var start = BotGapDistance_start
+    var end = BotGapDistance_end
     var trace
 
     //do gap checking
@@ -45583,7 +46665,13 @@
     VectorCopy(origin, start)
     VectorCopy(origin, end)
     end[2] = end[2] - 60
-    trace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, entnum)
+    trace = AAS_TraceClientBBox(
+      start,
+      end,
+      PRESENCE_CROUCH,
+      entnum,
+      BotGapDistance_trace
+    )
     if (trace.fraction >= 1) {
       return 1
     }
@@ -45594,7 +46682,13 @@
       start[2] = startz + 24
       VectorCopy(start, end)
       end[2] = end[2] - (48 + sv_maxbarrier.value)
-      trace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, entnum)
+      trace = AAS_TraceClientBBox(
+        start,
+        end,
+        PRESENCE_CROUCH,
+        entnum,
+        BotGapDistance_trace
+      )
       //if solid is found the bot can't walk any further and fall into a gap
       if (!trace.startsolid) {
         //if it is a gap
@@ -45614,16 +46708,30 @@
     return 0
   }
 
+  // JS: made once; start, hordir and end are written before they are read
+  // (EA_Move copies hordir), and the trace is the result of
+  // AAS_TraceClientBBox, which clears it and fills it
+  var BotCheckBarrierJump_start = [0, 0, 0]
+  var BotCheckBarrierJump_hordir = [0, 0, 0]
+  var BotCheckBarrierJump_end = [0, 0, 0]
+  var BotCheckBarrierJump_trace = new aas_trace_t()
+
   function BotCheckBarrierJump(ms, dir, speed) {
-    var start = [0, 0, 0]
-    var hordir = [0, 0, 0]
-    var end = [0, 0, 0]
+    var start = BotCheckBarrierJump_start
+    var hordir = BotCheckBarrierJump_hordir
+    var end = BotCheckBarrierJump_end
     var trace
 
     VectorCopy(ms.origin, end)
     end[2] = end[2] + sv_maxbarrier.value
     //trace right up
-    trace = AAS_TraceClientBBox(ms.origin, end, PRESENCE_NORMAL, ms.entitynum)
+    trace = AAS_TraceClientBBox(
+      ms.origin,
+      end,
+      PRESENCE_NORMAL,
+      ms.entitynum,
+      BotCheckBarrierJump_trace
+    )
     //this shouldn't happen... but we check anyway
     if (trace.startsolid) {
       return false
@@ -45641,7 +46749,13 @@
     VectorCopy(trace.endpos, start)
     end[2] = trace.endpos[2]
     //trace from previous trace end pos horizontally in the move direction
-    trace = AAS_TraceClientBBox(start, end, PRESENCE_NORMAL, ms.entitynum)
+    trace = AAS_TraceClientBBox(
+      start,
+      end,
+      PRESENCE_NORMAL,
+      ms.entitynum,
+      BotCheckBarrierJump_trace
+    )
     //again this shouldn't happen
     if (trace.startsolid) {
       return false
@@ -45651,7 +46765,13 @@
     VectorCopy(trace.endpos, end)
     end[2] = ms.origin[2]
     //trace down from the previous trace end pos
-    trace = AAS_TraceClientBBox(start, end, PRESENCE_NORMAL, ms.entitynum)
+    trace = AAS_TraceClientBBox(
+      start,
+      end,
+      PRESENCE_NORMAL,
+      ms.entitynum,
+      BotCheckBarrierJump_trace
+    )
     //if solid
     if (trace.startsolid) {
       return false
@@ -45681,17 +46801,26 @@
     return true
   }
 
+  // JS: made once; each vector is written before it is read (EA_Move copies
+  // hordir), and AAS_PredictClientMovement clears move before it fills it
+  var BotWalkInDirection_hordir = [0, 0, 0]
+  var BotWalkInDirection_cmdmove = [0, 0, 0]
+  var BotWalkInDirection_velocity = [0, 0, 0]
+  var BotWalkInDirection_tmpdir = [0, 0, 0]
+  var BotWalkInDirection_origin = [0, 0, 0]
+  var BotWalkInDirection_move = new aas_clientmove_t()
+
   function BotWalkInDirection(ms, dir, speed, type) {
-    var hordir = [0, 0, 0]
-    var cmdmove = [0, 0, 0]
-    var velocity = [0, 0, 0]
-    var tmpdir = [0, 0, 0]
-    var origin = [0, 0, 0]
+    var hordir = BotWalkInDirection_hordir
+    var cmdmove = BotWalkInDirection_cmdmove
+    var velocity = BotWalkInDirection_velocity
+    var tmpdir = BotWalkInDirection_tmpdir
+    var origin = BotWalkInDirection_origin
     var presencetype
     var maxframes
     var cmdframes
     var stopevent
-    var move = new aas_clientmove_t()
+    var move = BotWalkInDirection_move
     var dist
 
     if (AAS_OnGround(ms.origin, ms.presencetype, ms.entitynum)) {
@@ -45863,11 +46992,19 @@
     }
   }
 
+  // JS: made once; each is written before it is read (up is only read), and
+  // AAS_Trace fills the trace
+  var BotCheckBlocked_mins = [0, 0, 0]
+  var BotCheckBlocked_maxs = [0, 0, 0]
+  var BotCheckBlocked_end = [0, 0, 0]
+  var BotCheckBlocked_up = [0, 0, 1]
+  var BotCheckBlocked_trace = new bsp_trace_t()
+
   function BotCheckBlocked(ms, dir, checkbottom, result) {
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
-    var end = [0, 0, 0]
-    var up = [0, 0, 1]
+    var mins = BotCheckBlocked_mins
+    var maxs = BotCheckBlocked_maxs
+    var end = BotCheckBlocked_end
+    var up = BotCheckBlocked_up
     var trace
 
     //test for entities obstructing the bot's path
@@ -45884,7 +47021,8 @@
       maxs,
       end,
       ms.entitynum,
-      CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_BODY
+      CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_BODY,
+      BotCheckBlocked_trace
     )
     //if not started in solid and not hitting the world entity
     if (
@@ -45905,7 +47043,8 @@
         maxs,
         end,
         ms.entitynum,
-        CONTENTS_SOLID | CONTENTS_PLAYERCLIP
+        CONTENTS_SOLID | CONTENTS_PLAYERCLIP,
+        BotCheckBlocked_trace
       )
       if (
         !trace.startsolid &&
@@ -45919,12 +47058,15 @@
     }
   }
 
+  // JS: made once; written before it is read (EA_Move and VectorCopy copy it)
+  var BotTravel_Walk_hordir = [0, 0, 0]
+
   // JS: the BotTravel_* and BotFinishTravel_* functions return a new
   // bot_moveresult_t (C returns the struct by value)
   function BotTravel_Walk(ms, reach) {
     var dist
     var speed
-    var hordir = [0, 0, 0]
+    var hordir = BotTravel_Walk_hordir
     var result = new bot_moveresult_t()
 
     //first walk straight to the reachability start
@@ -46899,8 +48041,11 @@
     return 0
   }
 
+  // JS: made once; AAS_ReachabilityFromNum fills every field before it is read
+  var BotResetGrapple_reach = new aas_reachability_t()
+
   function BotResetGrapple(ms) {
-    var reach = new aas_reachability_t()
+    var reach = BotResetGrapple_reach
 
     AAS_ReachabilityFromNum(ms.lastreachnum, reach)
     //if not using the grapple hook reachability anymore
@@ -47303,21 +48448,32 @@
     return result
   }
 
+  // JS: made once; resultflags is set to 0 before it is read,
+  // AAS_ReachabilityFromNum fills every field of reach and lastreach before
+  // they are read (or reach is cleared), AAS_TraceAreas writes the areas it
+  // returns, and end is written before it is read; nothing keeps them
+  var BotMoveToGoal_resultflags = [0]
+  var BotMoveToGoal_reach = new aas_reachability_t()
+  var BotMoveToGoal_lastreach = new aas_reachability_t()
+  var BotMoveToGoal_areas = []
+  var BotMoveToGoal_end = [0, 0, 0]
+
   function BotMoveToGoal(result, movestate, goal, travelflags) {
     var reachnum
     var lastreachnum
     var foundjumppad
     var ent
-    var resultflags = [0] // JS: one element array for BotGetReachabilityToGoal
-    var reach = new aas_reachability_t()
-    var lastreach = new aas_reachability_t()
+    // JS: one element array for BotGetReachabilityToGoal
+    var resultflags = BotMoveToGoal_resultflags
+    var reach = BotMoveToGoal_reach
+    var lastreach = BotMoveToGoal_lastreach
     var ms
     var modeltype
     var modelnum
     var i
     var numareas
-    var areas = []
-    var end = [0, 0, 0]
+    var areas = BotMoveToGoal_areas
+    var end = BotMoveToGoal_end
     //vec3_t mins, maxs, up = {0, 0, 1};
     //bsp_trace_t trace;
     //static int debugline;
@@ -49191,7 +50347,8 @@
     this.worldSector = null
     this.nextEntityInWorldSector = null
 
-    this.baseline = new entityState_t() // for delta compression of initial sighting
+    // JS: the baseline (for delta compression of initial sighting) is kept in
+    // the words of sv.baselines (see entityStateArray_t in q_shared.js)
     this.numClusters = 0 // if -1, use headnode instead
     this.clusternums = new Int32Array(MAX_ENT_CLUSTERS)
     this.lastCluster = 0 // if all the clusters don't fit in clusternums
@@ -49203,7 +50360,6 @@
   function svEntity_clear(ent) {
     ent.worldSector = null
     ent.nextEntityInWorldSector = null
-    entityState_clear(ent.baseline)
     ent.numClusters = 0
     ent.clusternums.set(svEntity_zeroClusters)
     ent.lastCluster = 0
@@ -49241,6 +50397,9 @@
       this.svEntities.push(new svEntity_t())
       this.svEntities[i].index = i
     }
+    // JS: the baseline of each svEntity_t, kept in words (see
+    // entityStateArray_t in q_shared.js)
+    this.baselines = new entityStateArray_t(MAX_GENTITIES)
 
     // JS: a parse position { data, pos } of the entity string (q_shared.js)
     this.entityParsePoint = null
@@ -49274,6 +50433,7 @@
     for (i = 0; i < MAX_GENTITIES; i++) {
       svEntity_clear(s.svEntities[i])
     }
+    entityStateArray_clear(s.baselines)
     s.entityParsePoint = null
     s.gentities = null
     s.num_entities = 0
@@ -49534,7 +50694,7 @@
     this.clients = null // [sv_maxclients->integer];
     this.numSnapshotEntities = 0 // sv_maxclients->integer*PACKET_BACKUP*MAX_SNAPSHOT_ENTITIES
     this.nextSnapshotEntities = 0 // next snapshotEntities to use
-    this.snapshotEntities = null // [numSnapshotEntities]
+    this.snapshotEntities = null // [numSnapshotEntities], JS: an entityStateArray_t
     this.nextHeartbeatTime = 0
     this.challenges = [] // to prevent invalid IPs from connecting
     for (i = 0; i < MAX_CHALLENGES; i++) {
@@ -49902,6 +51062,12 @@
   BotImport_BSPModelMinsMaxsOrigin
   ==================
   */
+  // JS: the locals mins and maxs of BotImport_BSPModelMinsMaxsOrigin, made
+  // once: the bots call it for movers in every frame, it never calls itself,
+  // and CM_ModelBounds writes both before they are read
+  var BotImport_BSPModelMinsMaxsOrigin_mins = [0, 0, 0]
+  var BotImport_BSPModelMinsMaxsOrigin_maxs = [0, 0, 0]
+
   function BotImport_BSPModelMinsMaxsOrigin(
     modelnum,
     angles,
@@ -49910,8 +51076,8 @@
     origin
   ) {
     var h
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
+    var mins = BotImport_BSPModelMinsMaxsOrigin_mins
+    var maxs = BotImport_BSPModelMinsMaxsOrigin_maxs
     var max
     var i
 
@@ -50274,9 +51440,10 @@
     if (sequence < 0 || sequence >= frame.num_entities) {
       return -1
     }
-    return svs.snapshotEntities[
+    return entityState_number(
+      svs.snapshotEntities,
       (frame.first_entity + sequence) % svs.numSnapshotEntities
-    ].number
+    )
   }
 
   //### server/sv_ccmds.js ######################################################
@@ -51689,6 +52856,9 @@
   var sv_gameStateBuffer = new Uint8Array(MAX_MSGLEN)
   var sv_gameStateMsg = new msg_t()
   var sv_nullEntityState = new entityState_t()
+  // JS: a baseline that SV_SendClientGameState reads in place in C, copied out
+  // of the words of sv.baselines (see entityStateArray_t in q_shared.js)
+  var sv_baselineState = new entityState_t()
 
   /*
   ================
@@ -51745,10 +52915,11 @@
     // write the baselines
     entityState_clear(sv_nullEntityState)
     for (start = 0; start < MAX_GENTITIES; start++) {
-      base = sv.svEntities[start].baseline
-      if (!base.number) {
+      if (!entityState_number(sv.baselines, start)) {
         continue
       }
+      base = sv_baselineState
+      entityState_unpack(sv.baselines, start, base)
       MSG_WriteByte(msg, svc_baseline)
       MSG_WriteDeltaEntity(msg, sv_nullEntityState, base, true)
     }
@@ -53322,7 +54493,8 @@
       //
       // take current state as baseline
       //
-      entityState_copy(svent.s, sv.svEntities[entnum].baseline)
+      // JS: into the words of sv.baselines (see entityStateArray_t)
+      entityState_pack(svent.s, sv.baselines, entnum)
     }
   }
 
@@ -53474,15 +54646,10 @@
     FS_TouchFile(filename)
   }
 
-  // JS: the snapshot entities that C allocates on the hunk
+  // JS: the snapshot entities that C allocates on the hunk, all zero as
+  // there, kept in words (see entityStateArray_t in q_shared.js)
   function SV_AllocSnapshotEntities(count) {
-    var entities = []
-    var i
-
-    for (i = 0; i < count; i++) {
-      entities.push(new entityState_t())
-    }
-    return entities
+    return new entityStateArray_t(count)
   }
 
   // JS: SV_SpawnServer loads the map in steps, and leaves the next one for the
@@ -53506,9 +54673,14 @@
   var sv_spawnStart = 0 // when the frame started to run them
   var sv_spawnStep = null // the step left for the next frame
 
-  // JS: the next step of SV_SpawnServer, now or in the next frame
-  function SV_SpawnServerNext(step) {
-    if (sv_spawnSteps && Sys_Milliseconds() - sv_spawnStart >= SV_SPAWN_MSEC) {
+  // JS: the next step of SV_SpawnServer, now or in the next frame. A step
+  // given newFrame always starts a frame of its own: the collision map takes
+  // about 30 ms by itself, and after a short step it would make a long frame
+  function SV_SpawnServerNext(step, newFrame) {
+    if (
+      sv_spawnSteps &&
+      (newFrame || Sys_Milliseconds() - sv_spawnStart >= SV_SPAWN_MSEC)
+    ) {
       sv_spawnStep = step
       com_suspended = SV_SpawnServerStep
     } else {
@@ -53618,7 +54790,7 @@
   function SV_SpawnServerPrefetchMap() {
     FS_PrefetchFile("maps/" + sv_spawnName + ".bsp")
 
-    SV_SpawnServerNext(SV_SpawnServerLoadMap)
+    SV_SpawnServerNext(SV_SpawnServerLoadMap, true)
   }
 
   // JS: a step of SV_SpawnServer (see sv_spawnSteps)
@@ -55416,6 +56588,13 @@
   =============================================================================
   */
 
+  // JS: the entities of svs.snapshotEntities and the baseline that
+  // SV_EmitPacketEntities reads in place in C, copied out of their words (see
+  // entityStateArray_t in q_shared.js) when they are sent
+  var SV_EmitPacketEntities_oldent = new entityState_t()
+  var SV_EmitPacketEntities_newent = new entityState_t()
+  var SV_EmitPacketEntities_baseline = new entityState_t()
+
   /*
   =============
   SV_EmitPacketEntities
@@ -55439,36 +56618,48 @@
       from_num_entities = from.num_entities
     }
 
-    newent = null
-    oldent = null
+    // JS: oldent and newent are indexes of svs.snapshotEntities (C has
+    // pointers), whose words are copied out only to be sent
+    newent = 0
+    oldent = 0
     newindex = 0
     oldindex = 0
     while (newindex < to.num_entities || oldindex < from_num_entities) {
       if (newindex >= to.num_entities) {
         newnum = 9999
       } else {
-        newent =
-          svs.snapshotEntities[
-            (to.first_entity + newindex) % svs.numSnapshotEntities
-          ]
-        newnum = newent.number
+        newent = (to.first_entity + newindex) % svs.numSnapshotEntities
+        newnum = entityState_number(svs.snapshotEntities, newent)
       }
 
       if (oldindex >= from_num_entities) {
         oldnum = 9999
       } else {
-        oldent =
-          svs.snapshotEntities[
-            (from.first_entity + oldindex) % svs.numSnapshotEntities
-          ]
-        oldnum = oldent.number
+        oldent = (from.first_entity + oldindex) % svs.numSnapshotEntities
+        oldnum = entityState_number(svs.snapshotEntities, oldent)
       }
 
       if (newnum === oldnum) {
         // delta update from old position
         // because the force parm is qfalse, this will not result
         // in any bytes being emitted if the entity has not changed at all
-        MSG_WriteDeltaEntity(msg, oldent, newent, false)
+        // JS: so an entity whose words did not change is not copied out
+        if (!entityState_sameWords(svs.snapshotEntities, oldent, newent)) {
+          MSG_WriteDeltaEntity(
+            msg,
+            entityState_unpack(
+              svs.snapshotEntities,
+              oldent,
+              SV_EmitPacketEntities_oldent
+            ),
+            entityState_unpack(
+              svs.snapshotEntities,
+              newent,
+              SV_EmitPacketEntities_newent
+            ),
+            false
+          )
+        }
         oldindex = oldindex + 1
         newindex = newindex + 1
         continue
@@ -55476,14 +56667,32 @@
 
       if (newnum < oldnum) {
         // this is a new entity, send it from the baseline
-        MSG_WriteDeltaEntity(msg, sv.svEntities[newnum].baseline, newent, true)
+        MSG_WriteDeltaEntity(
+          msg,
+          entityState_unpack(sv.baselines, newnum, SV_EmitPacketEntities_baseline),
+          entityState_unpack(
+            svs.snapshotEntities,
+            newent,
+            SV_EmitPacketEntities_newent
+          ),
+          true
+        )
         newindex = newindex + 1
         continue
       }
 
       if (newnum > oldnum) {
         // the old entity isn't present in the new message
-        MSG_WriteDeltaEntity(msg, oldent, null, true)
+        MSG_WriteDeltaEntity(
+          msg,
+          entityState_unpack(
+            svs.snapshotEntities,
+            oldent,
+            SV_EmitPacketEntities_oldent
+          ),
+          null,
+          true
+        )
         oldindex = oldindex + 1
         continue
       }
@@ -55661,6 +56870,10 @@
     eNums.numSnapshotEntities = eNums.numSnapshotEntities + 1
   }
 
+  // JS: the dir of SV_AddEntitiesVisibleFromPoint, made once: it is used
+  // only before the call for a portal, which sets it again
+  var sv_visibleDir = [0, 0, 0]
+
   /*
   ===============
   SV_AddEntitiesVisibleFromPoint
@@ -55677,7 +56890,7 @@
     var leafnum
     var clientpvs
     var bitvector
-    var dir = [0, 0, 0]
+    var dir = sv_visibleDir
 
     // during an error shutdown message we may need to transmit
     // the shutdown message after the server has shutdown, so
@@ -55807,6 +57020,30 @@
 
   var sv_entityNumbers = new snapshotEntityNumbers_t()
 
+  // JS: the org of SV_BuildClientSnapshot, made once
+  var sv_snapshotOrg = [0, 0, 0]
+
+  // JS: the qsort of SV_BuildClientSnapshot, with the same comparison, as an
+  // insertion sort in place. The numbers come in order but for those added
+  // through a portal, so it is quick, and it makes no array (C sorts the array
+  // in place too). Two equal numbers always meet, so a duplicated entity is
+  // the same error.
+  function SV_SortEntityNumbers(nums, count) {
+    var i
+    var j
+    var n
+
+    for (i = 1; i < count; i++) {
+      n = nums[i]
+      j = i - 1
+      while (j >= 0 && SV_QsortEntityNumbers(nums[j], n) > 0) {
+        nums[j + 1] = nums[j]
+        j = j - 1
+      }
+      nums[j + 1] = n
+    }
+  }
+
   /*
   =============
   SV_BuildClientSnapshot
@@ -55821,17 +57058,15 @@
   =============
   */
   function SV_BuildClientSnapshot(client) {
-    var org = [0, 0, 0]
+    var org = sv_snapshotOrg
     var frame
     var entityNumbers = sv_entityNumbers
     var i
     var ent
-    var state
     var svEnt
     var clent
     var clientNum
     var ps
-    var sorted
     var bits
 
     // bump the counter used to prevent double adding
@@ -55878,13 +57113,10 @@
     // in the list which will need to be resorted for the delta compression
     // to work correctly.  This also catches the error condition
     // of an entity being included twice.
-    sorted = Array.prototype.slice.call(
-      entityNumbers.snapshotEntities.subarray(0, entityNumbers.numSnapshotEntities)
+    SV_SortEntityNumbers(
+      entityNumbers.snapshotEntities,
+      entityNumbers.numSnapshotEntities
     )
-    sorted.sort(SV_QsortEntityNumbers)
-    for (i = 0; i < sorted.length; i++) {
-      entityNumbers.snapshotEntities[i] = sorted[i]
-    }
 
     // now that all viewpoint's areabits have been OR'd together, invert
     // all of them to make it a mask vector, which is what the renderer wants
@@ -55898,9 +57130,12 @@
     frame.first_entity = svs.nextSnapshotEntities
     for (i = 0; i < entityNumbers.numSnapshotEntities; i++) {
       ent = SV_GentityNum(entityNumbers.snapshotEntities[i])
-      state =
-        svs.snapshotEntities[svs.nextSnapshotEntities % svs.numSnapshotEntities]
-      entityState_copy(ent.s, state)
+      // JS: into the words of svs.snapshotEntities (see entityStateArray_t)
+      entityState_pack(
+        ent.s,
+        svs.snapshotEntities,
+        svs.nextSnapshotEntities % svs.numSnapshotEntities
+      )
       svs.nextSnapshotEntities = svs.nextSnapshotEntities + 1
       // this should never hit, map should always be restarted first in SV_Frame
       if (svs.nextSnapshotEntities >= 0x7ffffffe) {
@@ -56508,8 +57743,12 @@
   SV_AreaEntities
   ================
   */
+  // JS: the ap of SV_AreaEntities, made once: SV_AreaEntities_r calls
+  // nothing that asks for an area again
+  var sv_areaParms = new areaParms_t()
+
   function SV_AreaEntities(mins, maxs, entityList, maxcount) {
-    var ap = new areaParms_t()
+    var ap = sv_areaParms
 
     ap.mins = mins
     ap.maxs = maxs
@@ -56518,6 +57757,11 @@
     ap.maxcount = maxcount
 
     SV_AreaEntities_r(sv_worldSectors[0], ap)
+
+    // JS: it keeps none of the caller's arrays
+    ap.mins = null
+    ap.maxs = null
+    ap.list = null
 
     return ap.count
   }
@@ -56983,15 +58227,10 @@
       this.snapshots.push(new clSnapshot_t())
     }
 
-    this.entityBaselines = [] // for delta compression when not in previous frame
-    for (i = 0; i < MAX_GENTITIES; i++) {
-      this.entityBaselines.push(new entityState_t())
-    }
+    // JS: both kept in words (see entityStateArray_t in q_shared.js)
+    this.entityBaselines = new entityStateArray_t(MAX_GENTITIES) // for delta compression when not in previous frame
 
-    this.parseEntities = []
-    for (i = 0; i < MAX_PARSE_ENTITIES; i++) {
-      this.parseEntities.push(new entityState_t())
-    }
+    this.parseEntities = new entityStateArray_t(MAX_PARSE_ENTITIES)
   }
 
   // JS: the memset of CL_ClearState, which keeps the allocated objects
@@ -57033,12 +58272,8 @@
     for (i = 0; i < PACKET_BACKUP; i++) {
       clSnapshot_clear(c.snapshots[i])
     }
-    for (i = 0; i < MAX_GENTITIES; i++) {
-      entityState_clear(c.entityBaselines[i])
-    }
-    for (i = 0; i < MAX_PARSE_ENTITIES; i++) {
-      entityState_clear(c.parseEntities[i])
-    }
+    entityStateArray_clear(c.entityBaselines)
+    entityStateArray_clear(c.parseEntities)
   }
 
   /*
@@ -59757,6 +60992,9 @@
   Draws the console with the solid background
   ================
   */
+  // JS: the color of Con_DrawSolidConsole, made once
+  var con_solidColor = [0, 0, 0, 0]
+
   function Con_DrawSolidConsole(frac) {
     var i
     var x
@@ -59767,7 +61005,7 @@
     var lines
     // qhandle_t  conShader;
     var currentColor
-    var color = [0, 0, 0, 0]
+    var color = con_solidColor
 
     lines = (cls.glconfig.vidHeight * frac) | 0
     if (lines <= 0) {
@@ -60027,22 +61265,26 @@
   Adjusted for resolution and screen aspect ratio
 
   JS: takes the values of the four float pointers and returns them adjusted as
-  { x, y, w, h }; where C passes NULL, pass 0 and ignore the result
+  { x, y, w, h }; where C passes NULL, pass 0 and ignore the result. The
+  object is made once (scr_adjusted): its callers read it at once, before
+  they adjust anything else
   ================
   */
+  var scr_adjusted = { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
   function SCR_AdjustFrom640(x, y, w, h) {
     var xscale
     var yscale
+    var adj = scr_adjusted
 
     // scale for screen sizes
     xscale = cls.glconfig.vidWidth / 640.0
     yscale = cls.glconfig.vidHeight / 480.0
-    return {
-      x: x * xscale,
-      y: y * yscale,
-      w: w * xscale,
-      h: h * yscale,
-    }
+    adj.x = x * xscale
+    adj.y = y * yscale
+    adj.w = w * xscale
+    adj.h = h * yscale
+    return adj
   }
 
   /*
@@ -60703,6 +61945,12 @@
   =========================================================================
   */
 
+  // JS: the entity that CL_DeltaEntity parses in place in cl.parseEntities in
+  // C, then copied into its words, and the entity it parses from, copied out
+  // of its words (see entityStateArray_t in q_shared.js)
+  var CL_DeltaEntity_state = new entityState_t()
+  var CL_DeltaEntity_old = new entityState_t()
+
   /*
   ==================
   CL_DeltaEntity
@@ -60711,20 +61959,33 @@
   to the current frame
   ==================
   */
-  function CL_DeltaEntity(msg, frame, newnum, old, unchanged) {
-    var state
+  // JS: old is the entity oldIndex of an entityStateArray_t (cl.parseEntities
+  // or cl.entityBaselines), where C has a pointer
+  function CL_DeltaEntity(msg, frame, newnum, old, oldIndex, unchanged) {
+    var state = CL_DeltaEntity_state
+    var index
 
     // save the parsed entity state into the big circular buffer so
     // it can be used as the source for a later delta
-    state = cl.parseEntities[cl.parseEntitiesNum & (MAX_PARSE_ENTITIES - 1)]
+    index = cl.parseEntitiesNum & (MAX_PARSE_ENTITIES - 1)
 
     if (unchanged) {
-      entityState_copy(old, state)
+      entityState_copyWords(old, oldIndex, cl.parseEntities, index)
     } else {
-      MSG_ReadDeltaEntity(msg, old, state, newnum)
+      // JS: the number the entity of the buffer had, which
+      // MSG_ReadDeltaEntity prints (cl_shownet 2) before it sets it; it sets
+      // every other field
+      state.number = entityState_number(cl.parseEntities, index)
+      MSG_ReadDeltaEntity(
+        msg,
+        entityState_unpack(old, oldIndex, CL_DeltaEntity_old),
+        state,
+        newnum
+      )
+      entityState_pack(state, cl.parseEntities, index)
     }
 
-    if (state.number === MAX_GENTITIES - 1) {
+    if (entityState_number(cl.parseEntities, index) === MAX_GENTITIES - 1) {
       return // entity was delta removed
     }
     cl.parseEntitiesNum = cl.parseEntitiesNum + 1
@@ -60747,19 +62008,17 @@
     newframe.numEntities = 0
 
     // delta from the entities present in oldframe
+    // JS: oldstate is an index of cl.parseEntities (C has a pointer)
     oldindex = 0
-    oldstate = null
+    oldstate = 0
     if (!oldframe) {
       oldnum = 99999
     } else {
       if (oldindex >= oldframe.numEntities) {
         oldnum = 99999
       } else {
-        oldstate =
-          cl.parseEntities[
-            (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
-          ]
-        oldnum = oldstate.number
+        oldstate = (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
+        oldnum = entityState_number(cl.parseEntities, oldstate)
       }
     }
 
@@ -60780,7 +62039,7 @@
         if (cl_shownet.integer === 3) {
           Com_Printf(Q_sprintf("%3i:  unchanged: %i\n", msg.readcount, oldnum))
         }
-        CL_DeltaEntity(msg, newframe, oldnum, oldstate, true)
+        CL_DeltaEntity(msg, newframe, oldnum, cl.parseEntities, oldstate, true)
 
         oldindex = oldindex + 1
 
@@ -60788,10 +62047,8 @@
           oldnum = 99999
         } else {
           oldstate =
-            cl.parseEntities[
-              (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
-            ]
-          oldnum = oldstate.number
+            (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
+          oldnum = entityState_number(cl.parseEntities, oldstate)
         }
       }
       if (oldnum === newnum) {
@@ -60799,7 +62056,7 @@
         if (cl_shownet.integer === 3) {
           Com_Printf(Q_sprintf("%3i:  delta: %i\n", msg.readcount, newnum))
         }
-        CL_DeltaEntity(msg, newframe, newnum, oldstate, false)
+        CL_DeltaEntity(msg, newframe, newnum, cl.parseEntities, oldstate, false)
 
         oldindex = oldindex + 1
 
@@ -60807,10 +62064,8 @@
           oldnum = 99999
         } else {
           oldstate =
-            cl.parseEntities[
-              (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
-            ]
-          oldnum = oldstate.number
+            (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
+          oldnum = entityState_number(cl.parseEntities, oldstate)
         }
         continue
       }
@@ -60820,7 +62075,7 @@
         if (cl_shownet.integer === 3) {
           Com_Printf(Q_sprintf("%3i:  baseline: %i\n", msg.readcount, newnum))
         }
-        CL_DeltaEntity(msg, newframe, newnum, cl.entityBaselines[newnum], false)
+        CL_DeltaEntity(msg, newframe, newnum, cl.entityBaselines, newnum, false)
         continue
       }
     }
@@ -60831,18 +62086,15 @@
       if (cl_shownet.integer === 3) {
         Com_Printf(Q_sprintf("%3i:  unchanged: %i\n", msg.readcount, oldnum))
       }
-      CL_DeltaEntity(msg, newframe, oldnum, oldstate, true)
+      CL_DeltaEntity(msg, newframe, oldnum, cl.parseEntities, oldstate, true)
 
       oldindex = oldindex + 1
 
       if (oldindex >= oldframe.numEntities) {
         oldnum = 99999
       } else {
-        oldstate =
-          cl.parseEntities[
-            (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
-          ]
-        oldnum = oldstate.number
+        oldstate = (oldframe.parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES - 1)
+        oldnum = entityState_number(cl.parseEntities, oldstate)
       }
     }
   }
@@ -61131,6 +62383,10 @@
 
   // JS: the local nullstate of CL_ParseGamestate, allocated once
   var CL_ParseGamestate_nullstate = new entityState_t()
+  // JS: the baseline that CL_ParseGamestate parses in place in
+  // cl.entityBaselines in C, then copied into its words (see
+  // entityStateArray_t in q_shared.js)
+  var CL_ParseGamestate_es = new entityState_t()
 
   /*
   ==================
@@ -61187,8 +62443,12 @@
           Com_Error(ERR_DROP, "Baseline number out of range: " + newnum)
         }
         entityState_clear(nullstate)
-        es = cl.entityBaselines[newnum]
+        es = CL_ParseGamestate_es
+        // JS: the number the baseline had, which MSG_ReadDeltaEntity prints
+        // (cl_shownet 2) before it sets it; it sets every other field
+        es.number = entityState_number(cl.entityBaselines, newnum)
         MSG_ReadDeltaEntity(msg, nullstate, es, newnum)
+        entityState_pack(es, cl.entityBaselines, newnum)
       } else {
         Com_Error(ERR_DROP, "CL_ParseGamestate: bad command byte")
       }
@@ -61446,8 +62706,10 @@
       return false
     }
 
-    entityState_copy(
-      cl.parseEntities[parseEntityNumber & (MAX_PARSE_ENTITIES - 1)],
+    // JS: copied out of the words of cl.parseEntities (see entityStateArray_t)
+    entityState_unpack(
+      cl.parseEntities,
+      parseEntityNumber & (MAX_PARSE_ENTITIES - 1),
       state
     )
     return true
@@ -61515,8 +62777,10 @@
     }
     snapshot.numEntities = count
     for (i = 0; i < count; i++) {
-      entityState_copy(
-        cl.parseEntities[(clSnap.parseEntitiesNum + i) & (MAX_PARSE_ENTITIES - 1)],
+      // JS: copied out of the words of cl.parseEntities (see entityStateArray_t)
+      entityState_unpack(
+        cl.parseEntities,
+        (clSnap.parseEntitiesNum + i) & (MAX_PARSE_ENTITIES - 1),
         snapshot.entities[i]
       )
     }
@@ -63992,6 +65256,10 @@
   var vq4 = new Uint32Array((256 * 64 * 4) / 2)
   var vq8 = new Uint32Array((256 * 256 * 4) / 2)
 
+  // JS only: whether CIN_PlayCinematic has opened a video file (see
+  // cinematics_clear)
+  var CIN_videoOpened = false
+
   function cinematics_t() {
     this.linbuf = new Uint8Array(DEFAULT_CIN_WIDTH * DEFAULT_CIN_HEIGHT * 4 * 2)
     // JS: a 32-bit view of linbuf for the pixel copies
@@ -64019,11 +65287,17 @@
   function cinematics_clear(c) {
     var i
 
-    for (i = 0; i < c.linbuf32.length; i++) {
-      c.linbuf32[i] = 0
-    }
-    for (i = 0; i < c.file.length; i++) {
-      c.file[i] = 0
+    // JS: only a video writes linbuf and file, so they are still zero until
+    // a video file is first opened (CIN_videoOpened). Writing zero over them
+    // before that would only make their 2 MB resident in memory, at the start
+    // (Com_Init tries idlogo.RoQ) and while the script loads.
+    if (CIN_videoOpened) {
+      for (i = 0; i < c.linbuf32.length; i++) {
+        c.linbuf32[i] = 0
+      }
+      for (i = 0; i < c.file.length; i++) {
+        c.file[i] = 0
+      }
     }
     for (i = 0; i < 256; i++) {
       c.sqrTable[i] = 0
@@ -65270,6 +66544,10 @@
     f = FS_FOpenFileRead(cinTable[currentHandle].fileName)
     cinTable[currentHandle].iFile = f.handle
     cinTable[currentHandle].ROQSize = f.length
+    // JS: from now on a video can write linbuf and file (see cinematics_clear)
+    if (f.handle) {
+      CIN_videoOpened = true
+    }
 
     if (cinTable[currentHandle].ROQSize <= 0) {
       Com_DPrintf("play(" + arg + "), ROQSize<=0\n")
@@ -65939,6 +67217,9 @@
   var CL_Record_buf = new msg_t()
   var CL_Record_bufData = new Uint8Array(MAX_MSGLEN)
   var CL_Record_nullstate = new entityState_t()
+  // JS: a baseline that CL_Record reads in place in C, copied out of the
+  // words of cl.entityBaselines (see entityStateArray_t in q_shared.js)
+  var CL_Record_ent = new entityState_t()
 
   /*
   ====================
@@ -66053,10 +67334,11 @@
     // baselines
     entityState_clear(nullstate)
     for (i = 0; i < MAX_GENTITIES; i++) {
-      ent = cl.entityBaselines[i]
-      if (!ent.number) {
+      if (!entityState_number(cl.entityBaselines, i)) {
         continue
       }
+      ent = CL_Record_ent
+      entityState_unpack(cl.entityBaselines, i, ent)
       MSG_WriteByte(buf, svc_baseline)
       MSG_WriteDeltaEntity(buf, nullstate, ent, true)
     }
@@ -70017,6 +71299,7 @@
   function S_WAV_CodecLoad(filename, info) {
     var file
     var buffer
+    var read
 
     // Try to open the file
     file = FS_FOpenFileRead(filename).handle
@@ -70034,11 +71317,19 @@
     }
 
     // Allocate some memory
-    // JS: a data chunk longer than the file leaves zeros at the end
-    buffer = new Uint8Array(info.size)
+    // JS: FS_FOpenFileRead has the whole file in memory already, so the
+    // buffer is the view of it that FS_Read returns, without a copy (C reads
+    // the file into the buffer it allocates); the callers only read it. A
+    // data chunk longer than the file is copied, with zeros at the end.
+    read = FS_Read(info.size, file)
+    if (read.length === info.size) {
+      buffer = read
+    } else {
+      buffer = new Uint8Array(info.size)
+      buffer.set(read)
+    }
 
     // Read, byteswap
-    buffer.set(FS_Read(info.size, file))
     wav_S_ByteSwapRawSamples(info.samples, info.width, info.channels, buffer)
 
     // Close and return
@@ -71056,6 +72347,11 @@
 
   //=============================================================================
 
+  // JS: the vec3_t that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the vectors are not kept)
+  var S_SpatializeOrigin_source_vec = [0, 0, 0]
+  var S_SpatializeOrigin_vec = [0, 0, 0]
+
   /*
   =================
   S_SpatializeOrigin
@@ -71071,8 +72367,8 @@
     var lscale
     var rscale
     var scale
-    var source_vec = [0, 0, 0]
-    var vec = [0, 0, 0]
+    var source_vec = S_SpatializeOrigin_source_vec
+    var vec = S_SpatializeOrigin_vec
     var left_vol
     var right_vol
 
@@ -71128,6 +72424,10 @@
   // Start a sound effect
   // =======================================================================
 
+  // JS: the vec3_t that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the vector is not kept)
+  var S_Base_HearingThroughEntity_sorigin = [0, 0, 0]
+
   /*
   =================
   S_Base_HearingThroughEntity
@@ -71137,7 +72437,7 @@
   */
   function S_Base_HearingThroughEntity(entityNum, origin) {
     var distanceSq
-    var sorigin = [0, 0, 0]
+    var sorigin = S_Base_HearingThroughEntity_sorigin
 
     if (origin) {
       VectorCopy(origin, sorigin)
@@ -71443,6 +72743,10 @@
     numLoopChannels = 0
   }
 
+  // JS: the vec3_t that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the vector is not kept)
+  var S_Base_AddLoopingSound_out = [0, 0, 0]
+
   /*
   ==================
   S_AddLoopingSound
@@ -71490,7 +72794,7 @@
     loop.sfx = sfx
 
     if (s_doppler.integer && VectorLengthSquared(velocity) > 0.0) {
-      out = [0, 0, 0]
+      out = S_Base_AddLoopingSound_out
 
       loop.doppler = true
       lena = DistanceSquared(loopSounds[listener_number].origin, loop.origin)
@@ -71557,6 +72861,10 @@
   // was "static int loopFrame" in S_AddLoopSounds
   var s_loopFrame = 0
 
+  // JS: the volumes that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the array is not kept)
+  var S_AddLoopSounds_vols = [0, 0]
+
   /*
   ==================
   S_AddLoopSounds
@@ -71577,7 +72885,7 @@
     var ch
     var loop
     var loop2
-    var vols = [0, 0]
+    var vols = S_AddLoopSounds_vols
 
     numLoopChannels = 0
 
@@ -71837,6 +73145,11 @@
     VectorCopy(origin, loopSounds[entityNum].origin)
   }
 
+  // JS: the vec3_t and the volumes that C keeps on the stack, made once (the
+  // function is not called again before it returns, and they are not kept)
+  var S_Base_Respatialize_origin = [0, 0, 0]
+  var S_Base_Respatialize_vols = [0, 0]
+
   /*
   ============
   S_Respatialize
@@ -71847,8 +73160,8 @@
   function S_Base_Respatialize(entityNum, head, axis, _inwater) {
     var i
     var ch
-    var origin = [0, 0, 0]
-    var vols = [0, 0]
+    var origin = S_Base_Respatialize_origin
+    var vols = S_Base_Respatialize_vols
 
     if (!s_soundStarted || s_soundMuted) {
       return
@@ -72943,7 +74256,10 @@
       fleftvol = ch.leftvol * snd_vol
       frightvol = ch.rightvol * snd_vol
 
-      ooff = sampleOffset
+      // JS: + gives the same number. ooff is a float in C; without the +,
+      // V8 took ooff for any value (sampleOffset can be one, for all it
+      // knows), and made a new number in the heap for each sample it mixed
+      ooff = +sampleOffset
       samples = chunk.sndChunk
 
       for (i = 0; i < count; i++) {
@@ -74248,6 +75564,11 @@
     this.audioCtx = null // JS: null until the AudioContext exists
     this.listener = new al_listener_t()
     this.sources = {}
+    // JS only: the sources of sources, in the order in which a for...in
+    // over it visits them (their names, ascending), for the loops that run
+    // on every frame and timer tick: a for...in over names makes a new
+    // array of the keys on every run (see AL_addSourceOrder)
+    this.sourceOrder = []
     this.interval = null
     this.gain = null // JS: the GainNode, made with the AudioContext
     this.gainValue = 1.0 // JS: the listener's AL_GAIN, the value of gain
@@ -74291,6 +75612,10 @@
     this.coneOuterGain = 0.0
     this.coneInnerAngle = 360.0
     this.coneOuterAngle = 360.0
+    // JS only: the values of the position and orientation AudioParams of
+    // the panner, which AL_updateSourceSpace compares (see there)
+    this.pannerPosition = [0.0, 0.0, 0.0]
+    this.pannerOrientation = [0.0, 0.0, 0.0]
     // JS: distanceModel and spatialize are left out with
     // AL_EXT_source_distance_model and AL_SOFT_source_spatialize: the
     // distance model is the context's, and spatialize stays AL_AUTO_SOFT
@@ -74416,8 +75741,9 @@
       return
     }
 
-    for (i in ctx.sources) {
-      AL_scheduleSourceAudio(ctx.sources[i])
+    // JS: for...in over ctx.sources, without its array of keys
+    for (i = 0; i < ctx.sourceOrder.length; i++) {
+      AL_scheduleSourceAudio(ctx.sourceOrder[i])
     }
   }
 
@@ -74751,6 +76077,17 @@
         return
       }
       src.panner = src.context.audioCtx.createPanner()
+      // JS: the values AL_updateSourceSpace compares, read once
+      if (src.panner.positionX) {
+        src.pannerPosition[0] = src.panner.positionX.value
+        src.pannerPosition[1] = src.panner.positionY.value
+        src.pannerPosition[2] = src.panner.positionZ.value
+      }
+      if (src.panner.orientationX) {
+        src.pannerOrientation[0] = src.panner.orientationX.value
+        src.pannerOrientation[1] = src.panner.orientationY.value
+        src.pannerOrientation[2] = src.panner.orientationZ.value
+      }
 
       AL_updateSourceGlobal(src)
       AL_updateSourceSpace(src)
@@ -74773,8 +76110,9 @@
   function AL_updateContextGlobal(ctx) {
     var i
 
-    for (i in ctx.sources) {
-      AL_updateSourceGlobal(ctx.sources[i])
+    // JS: for...in over ctx.sources, without its array of keys
+    for (i = 0; i < ctx.sourceOrder.length; i++) {
+      AL_updateSourceGlobal(ctx.sourceOrder[i])
     }
   }
 
@@ -74853,20 +76191,10 @@
     }
 
     // Update sources that are relative to the listener
-    for (i in ctx.sources) {
-      AL_updateSourceSpace(ctx.sources[i])
+    // JS: for...in over ctx.sources, without its array of keys
+    for (i = 0; i < ctx.sourceOrder.length; i++) {
+      AL_updateSourceSpace(ctx.sourceOrder[i])
     }
-  }
-
-  // JS: the inverseMagnitude arrow function of updateSourceSpace
-  function AL_inverseMagnitude(x, y, z) {
-    var length = Math.sqrt(x * x + y * y + z * z)
-
-    if (length < AL_EPSILON) {
-      return 0.0
-    }
-
-    return 1.0 / length
   }
 
   function AL_updateSourceSpace(src) {
@@ -74950,13 +76278,20 @@
       lUpZ = listener.up[2]
 
       // Normalize the Back vector
-      invMag = AL_inverseMagnitude(lBackX, lBackY, lBackZ)
+      // JS: the inverseMagnitude arrow function of Emscripten is written out
+      // here (the square root of the sum of the squares, 0.0 under
+      // Number.EPSILON, else its inverse): a call made a number in the heap
+      // of the page for each argument and for the result, for every source
+      // relative to the listener, several times a frame
+      invMag = Math.sqrt(lBackX * lBackX + lBackY * lBackY + lBackZ * lBackZ)
+      invMag = invMag < AL_EPSILON ? 0.0 : 1.0 / invMag
       lBackX = lBackX * invMag
       lBackY = lBackY * invMag
       lBackZ = lBackZ * invMag
 
       // ...and the Up vector
-      invMag = AL_inverseMagnitude(lUpX, lUpY, lUpZ)
+      invMag = Math.sqrt(lUpX * lUpX + lUpY * lUpY + lUpZ * lUpZ)
+      invMag = invMag < AL_EPSILON ? 0.0 : 1.0 / invMag
       lUpX = lUpX * invMag
       lUpY = lUpY * invMag
       lUpZ = lUpZ * invMag
@@ -74967,7 +76302,8 @@
       lRightZ = lUpX * lBackY - lUpY * lBackX
 
       // Back and Up might not be exactly perpendicular, so the cross product also needs normalization
-      invMag = AL_inverseMagnitude(lRightX, lRightY, lRightZ)
+      invMag = Math.sqrt(lRightX * lRightX + lRightY * lRightY + lRightZ * lRightZ)
+      invMag = invMag < AL_EPSILON ? 0.0 : 1.0 / invMag
       lRightX = lRightX * invMag
       lRightY = lRightY * invMag
       lRightZ = lRightZ * invMag
@@ -75002,18 +76338,28 @@
       posZ = posZ + lPosZ
     }
 
+    // JS: Emscripten compares with the value of each AudioParam
+    // (panner.positionX.value...), and each read makes a new number in the
+    // heap of the page, for every source on every frame. The value of an
+    // AudioParam is the last one given to it, as a 32 bit float (it is
+    // clamped to the range of a float, which a finite float is in), so
+    // src.pannerPosition and src.pannerOrientation keep that: Q_fround of
+    // the values given, from the values of the new panner (AL_initSourcePanner)
     if (panner.positionX) {
       // Assigning to panner.positionX/Y/Z unnecessarily seems to cause performance issues
       // See https://github.com/emscripten-core/emscripten/issues/15847
 
-      if (posX !== panner.positionX.value) {
+      if (posX !== src.pannerPosition[0]) {
         panner.positionX.value = posX
+        src.pannerPosition[0] = Q_fround(posX)
       }
-      if (posY !== panner.positionY.value) {
+      if (posY !== src.pannerPosition[1]) {
         panner.positionY.value = posY
+        src.pannerPosition[1] = Q_fround(posY)
       }
-      if (posZ !== panner.positionZ.value) {
+      if (posZ !== src.pannerPosition[2]) {
         panner.positionZ.value = posZ
+        src.pannerPosition[2] = Q_fround(posZ)
       }
     } else {
       panner.setPosition(posX, posY, posZ)
@@ -75022,14 +76368,17 @@
       // Assigning to panner.orientation/Y/Z unnecessarily seems to cause performance issues
       // See https://github.com/emscripten-core/emscripten/issues/15847
 
-      if (dirX !== panner.orientationX.value) {
+      if (dirX !== src.pannerOrientation[0]) {
         panner.orientationX.value = dirX
+        src.pannerOrientation[0] = Q_fround(dirX)
       }
-      if (dirY !== panner.orientationY.value) {
+      if (dirY !== src.pannerOrientation[1]) {
         panner.orientationY.value = dirY
+        src.pannerOrientation[1] = Q_fround(dirY)
       }
-      if (dirZ !== panner.orientationZ.value) {
+      if (dirZ !== src.pannerOrientation[2]) {
         panner.orientationZ.value = dirZ
+        src.pannerOrientation[2] = Q_fround(dirZ)
       }
     } else {
       panner.setOrientation(dirX, dirY, dirZ)
@@ -76146,6 +77495,24 @@
     }
   }
 
+  // JS only: adds a new source to ctx.sourceOrder, after the sources with a
+  // lower name, as a for...in over ctx.sources visits its names (integers)
+  function AL_addSourceOrder(ctx, src) {
+    var i = ctx.sourceOrder.length
+
+    ctx.sourceOrder.push(src)
+    while (i > 0 && ctx.sourceOrder[i - 1].id > src.id) {
+      ctx.sourceOrder[i] = ctx.sourceOrder[i - 1]
+      i = i - 1
+    }
+    ctx.sourceOrder[i] = src
+  }
+
+  // JS only: takes a deleted source out of ctx.sourceOrder
+  function AL_removeSourceOrder(ctx, src) {
+    ctx.sourceOrder.splice(ctx.sourceOrder.indexOf(src), 1)
+  }
+
   /*
   ===============
   qalGenSources
@@ -76164,6 +77531,7 @@
       src = new al_source_t(AL_currentCtx, AL_newId())
       AL_makeSourceGain(src)
       AL_currentCtx.sources[src.id] = src
+      AL_addSourceOrder(AL_currentCtx, src)
       pSourceIds[i] = src.id
     }
   }
@@ -76195,6 +77563,7 @@
       srcId = pSourceIds[i]
       AL_setSourceState(AL_currentCtx.sources[srcId], AL_STOPPED)
       qalSourcei(srcId, AL_BUFFER, 0)
+      AL_removeSourceOrder(AL_currentCtx, AL_currentCtx.sources[srcId])
       delete AL_currentCtx.sources[srcId]
       AL_freeIds.push(srcId)
     }
@@ -78000,13 +79369,17 @@
     srcList[src].isLocked = false
   }
 
+  // JS: the vec3_t that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the vector is copied, not kept)
+  var S_AL_UpdateEntityPosition_sanOrigin = [0, 0, 0]
+
   /*
   =================
   S_AL_UpdateEntityPosition
   =================
   */
   function S_AL_UpdateEntityPosition(entityNum, origin) {
-    var sanOrigin = [0, 0, 0]
+    var sanOrigin = S_AL_UpdateEntityPosition_sanOrigin
 
     VectorCopy(origin, sanOrigin)
     S_AL_SanitiseVector(sanOrigin)
@@ -78067,6 +79440,10 @@
     qalSourcePlay(srcList[src].alSource)
   }
 
+  // JS: the vec3_t that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the vector is copied, not kept)
+  var S_AL_StartSound_sorigin = [0, 0, 0]
+
   /*
   =================
   S_AL_StartSound
@@ -78077,7 +79454,7 @@
   =================
   */
   function S_AL_StartSound(origin, entnum, entchannel, sfx) {
-    var sorigin = [0, 0, 0]
+    var sorigin = S_AL_StartSound_sorigin
     var src
     var curSource
 
@@ -78149,6 +79526,11 @@
     }
   }
 
+  // JS: the vec3_t that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the vectors are copied, not kept)
+  var S_AL_SrcLoop_sorigin = [0, 0, 0]
+  var S_AL_SrcLoop_svelocity = [0, 0, 0]
+
   /*
   =================
   S_AL_SrcLoop
@@ -78160,8 +79542,8 @@
     var src
     var sent = al_entityList[entityNum]
     var curSource
-    var sorigin = [0, 0, 0]
-    var svelocity = [0, 0, 0]
+    var sorigin = S_AL_SrcLoop_sorigin
+    var svelocity = S_AL_SrcLoop_svelocity
 
     if (S_AL_CheckInput(entityNum, sfx)) {
       return
@@ -79015,6 +80397,10 @@
     musicPlaying = true
   }
 
+  // JS: the ALuint that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the array is not kept)
+  var S_AL_MusicUpdate_b = [0]
+
   /*
   =================
   S_AL_MusicUpdate
@@ -79023,7 +80409,9 @@
   function S_AL_MusicUpdate() {
     var numBuffers
     var state
-    var b = [0]
+    var b = S_AL_MusicUpdate_b
+
+    b[0] = 0
 
     if (!musicPlaying) {
       return
@@ -79076,6 +80464,11 @@
     }
   }
 
+  // JS: the arrays that C keeps on the stack, made once (the function is not
+  // called again before it returns, and the arrays are copied, not kept)
+  var S_AL_Respatialize_orientation = [0, 0, 0, 0, 0, 0]
+  var S_AL_Respatialize_sorigin = [0, 0, 0]
+
   /*
   =================
   S_AL_Respatialize
@@ -79084,8 +80477,8 @@
   =================
   */
   function S_AL_Respatialize(entityNum, origin, axis, _inwater) {
-    var orientation = [0, 0, 0, 0, 0, 0]
-    var sorigin = [0, 0, 0]
+    var orientation = S_AL_Respatialize_orientation
+    var sorigin = S_AL_Respatialize_sorigin
 
     VectorCopy(origin, sorigin)
     S_AL_SanitiseVector(sorigin)
@@ -79561,6 +80954,19 @@
   // vertex scales
   var MD3_XYZ_SCALE = 1.0 / 64
 
+  // JS: the md3Frame_t and md3Tag_t of a model are not objects: their floats
+  // are packed in one Float32Array each (md3Header_t frames and tags), in the
+  // order of the file, which holds the same floats. A frame is
+  // MD3FRAME_FLOATS floats: bounds[0] at 0, bounds[1] at 3, localOrigin at 6,
+  // radius at 9. A tag is MD3TAG_FLOATS floats: origin at 0, axis[0] at 3,
+  // axis[1] at 6, axis[2] at 9. The names are in frameNames and tagNames. An
+  // object with its arrays took about 230 bytes a frame and 260 a tag, and
+  // the models of a map have thousands of them (q3dm7: 4,400 frames, 8,200
+  // tags), so this saves about 2.5 MB there.
+  var MD3FRAME_FLOATS = 10
+  var MD3TAG_FLOATS = 12
+
+  // eslint-disable-next-line no-unused-vars
   function md3Frame_t() {
     this.bounds = [
       [0, 0, 0],
@@ -79611,8 +81017,10 @@
     this.shaderIndex = 0 // for in-game use
   }
 
-  // JS: frames (numFrames md3Frame_t), tags (numFrames * numTags md3Tag_t)
-  // and surfaces (numSurfaces md3Surface_t) replace the ofs* fields
+  // JS: frames (Float32Array of numFrames * MD3FRAME_FLOATS), frameNames
+  // (numFrames strings), tags (Float32Array of numFrames * numTags *
+  // MD3TAG_FLOATS), tagNames (numFrames * numTags strings) and surfaces
+  // (numSurfaces md3Surface_t) replace the ofs* fields
   function md3Header_t() {
     this.ident = 0
     this.version = 0
@@ -79622,8 +81030,10 @@
     this.numTags = 0
     this.numSurfaces = 0
     this.numSkins = 0
-    this.frames = []
-    this.tags = []
+    this.frames = null
+    this.frameNames = []
+    this.tags = null
+    this.tagNames = []
     this.surfaces = []
   }
 
@@ -80391,10 +81801,10 @@
   // trRefdef_t holds everything that comes in refdef_t,
   // as well as the locally generated scene information
   //
-  // JS: entities, dlights and polys hold only the objects of the scene
-  // (RE_RenderScene builds them with Array.prototype.slice from the arrays of
-  // backEndData), so they are indexed like the C pointers. drawSurfs is
-  // backEndData.drawSurfs, indexed from 0 like in C.
+  // JS: entities, dlights and polys hold the objects of the scene from index 0
+  // (RE_RenderScene fills them from the arrays of backEndData, see
+  // sceneLists_t in tr_scene.js), so they are indexed like the C pointers.
+  // drawSurfs is backEndData.drawSurfs, indexed from 0 like in C.
   function trRefdef_t() {
     this.x = 0
     this.y = 0
@@ -80556,7 +81966,6 @@
 
   var viewParms_zero = new viewParms_t()
 
-  // eslint-disable-next-line no-unused-vars
   function viewParms_clear(vp) {
     viewParms_copy(viewParms_zero, vp)
   }
@@ -80621,8 +82030,25 @@
     this.color = [0, 0, 0]
   }
 
-  // JS: verts is an array of width * height drawVert_t (variable sized in C),
-  // widthLodError and heightLodError plain arrays of width and height numbers
+  // JS: the vertexes of a grid and of a triangle soup are packed in a typed
+  // array (verts) in the order of the fields of drawVert_t, DV_SIZE numbers a
+  // vertex: xyz at 0, st at DV_ST, lightmap at DV_LIGHTMAP, normal at
+  // DV_NORMAL, and the 4 color bytes at the start of the number DV_COLOR,
+  // read through vertBytes, a Uint8Array over the same buffer. A drawVert_t
+  // object with its 5 arrays took about 250 bytes, and a map has thousands
+  // of these vertexes (q3dm1: 6,700 in its grids, 2,800 in its triangle
+  // soups).
+  var DV_SIZE = 11
+  var DV_ST = 3
+  var DV_LIGHTMAP = 5
+  var DV_NORMAL = 7
+  var DV_COLOR = 10
+
+  // JS: verts is a Float64Array of width * height packed vertexes (see
+  // DV_SIZE; variable sized in C): the subdivision computes them with
+  // doubles, so a Float32Array would change them. The color bytes of the
+  // vertex i start at vertBytes[(i * DV_SIZE + DV_COLOR) * 8]. widthLodError
+  // and heightLodError are plain arrays of width and height numbers.
   function srfGridMesh_t() {
     this.surfaceType = SF_GRID
 
@@ -80650,17 +82076,21 @@
     this.height = 0
     this.widthLodError = null
     this.heightLodError = null
-    this.verts = [] // drawVert_t
+    this.verts = null
+    this.vertBytes = null
   }
 
   var VERTEXSIZE = 8
 
   // JS: points is a Float32Array of numPoints * VERTEXSIZE floats like the
   // C array points[numPoints][VERTEXSIZE]: xyz, st, lightmap st and, in float
-  // 7, the 4 color bytes. pointBytes is a Uint8Array over the same buffer:
+  // 7, the 4 color bytes. pointBytes is a Uint8Array over the same bytes:
   // the color bytes of point i start at pointBytes[(i * VERTEXSIZE + 7) * 4].
   // indexes is an Int32Array of numIndices (C stores them after the points,
-  // at ofsIndices).
+  // at ofsIndices). The three are views on two arrays that hold the points
+  // and the indexes of all the faces of the world (see R_LoadSurfaces): a
+  // buffer of its own for each face cost about 250 bytes more, and a map has
+  // thousands of faces (q3dm7: 5,800).
   function srfSurfaceFace_t() {
     this.surfaceType = SF_FACE
     this.plane = new cplane_t()
@@ -80678,8 +82108,10 @@
 
   // misc_models in maps are turned into direct geometry by q3map
   //
-  // JS: indexes is an Int32Array of numIndexes, verts an array of numVerts
-  // drawVert_t
+  // JS: indexes is an Int32Array of numIndexes, verts a Float32Array of
+  // numVerts packed vertexes (see DV_SIZE): they are the floats of the file.
+  // The color bytes of the vertex i start at vertBytes[(i * DV_SIZE +
+  // DV_COLOR) * 4].
   function srfTriangles_t() {
     this.surfaceType = SF_TRIANGLES
 
@@ -80700,6 +82132,7 @@
 
     this.numVerts = 0
     this.verts = null
+    this.vertBytes = null
   }
 
   function iqmTransform_t() {
@@ -81316,11 +82749,24 @@
 
   var MAX_RENDER_COMMANDS = 0x40000
 
-  // JS: cmds is an array of command objects; used counts the bytes the C
-  // commands would take, so the list fills up like in C (tr_cmds.js)
+  // JS: cmds is an array of command objects, of which the list is the first
+  // numCmds; used counts the bytes the C commands would take, so the list
+  // fills up like in C (tr_cmds.js). The command objects are made once and
+  // used again, as C writes its commands into the same buffer every frame:
+  // pools[commandId] holds those made for that command, of which the list
+  // holds the first poolUsed[commandId] (R_NewRenderCommand)
   function renderCommandList_t() {
+    var i
+
     this.cmds = []
+    this.numCmds = 0
     this.used = 0
+    this.pools = []
+    this.poolUsed = []
+    for (i = 0; i <= RC_CLEARDEPTH; i++) {
+      this.pools.push([])
+      this.poolUsed.push(0)
+    }
   }
 
   function setColorCommand_t() {
@@ -81431,30 +82877,30 @@
   // all of the information needed by the back end must be
   // contained in a backEndData_t
   //
-  // JS: arrays of objects allocated once (R_Init)
-  function backEndData_t(maxPolys, maxPolyVerts) {
+  // JS: arrays of objects allocated once (R_Init), but for drawSurfs,
+  // entities and polyVerts, which start empty and grow, one zero filled
+  // object at a time, when an index is first used (R_AddDrawSurf,
+  // RE_AddRefEntityToScene, RE_AddPolyToScene), up to the sizes of C. A frame
+  // uses fewer than a thousand of the 65536 drawsurfs, a hundred or so of the
+  // 1023 entities and a few hundred of the 3000 vertexes, so the whole
+  // arrays, made again by every R_Init, were 2.8 MB that nothing read. Each
+  // object goes through the same values as the zero filled one of C
+  // (Hunk_Alloc clears its memory), and nothing reads an index that was not
+  // made.
+  function backEndData_t(maxPolys, _maxPolyVerts) {
     var i
 
-    this.drawSurfs = []
-    for (i = 0; i < MAX_DRAWSURFS; i++) {
-      this.drawSurfs.push(new drawSurf_t())
-    }
+    this.drawSurfs = [] // [MAX_DRAWSURFS]
     this.dlights = []
     for (i = 0; i < MAX_DLIGHTS; i++) {
       this.dlights.push(new dlight_t())
     }
-    this.entities = []
-    for (i = 0; i < MAX_REFENTITIES; i++) {
-      this.entities.push(new trRefEntity_t())
-    }
+    this.entities = [] // [MAX_REFENTITIES]
     this.polys = [] // [MAX_POLYS]
     for (i = 0; i < maxPolys; i++) {
       this.polys.push(new srfPoly_t())
     }
     this.polyVerts = [] // [MAX_POLYVERTS]
-    for (i = 0; i < maxPolyVerts; i++) {
-      this.polyVerts.push(new polyVert_t())
-    }
     this.commands = new renderCommandList_t()
   }
 
@@ -81473,14 +82919,41 @@
     return new DataView(data.buffer, data.byteOffset, data.byteLength)
   }
 
+  // JS: an Array made once, which R_BytesToString copies a long text into, a
+  // piece at a time. String.fromCharCode.apply takes the elements of an Array
+  // as they are, but copies those of a typed array into a new list first (8
+  // bytes for each character: 5 MB of garbage for the shader files of each
+  // R_Init)
+  var R_BYTES_PIECE = 4096
+  var r_bytesPiece = []
+
   // JS: length bytes of data from offset as a string, one character per byte.
   // apply takes the typed array itself (ES5.1 reads any object with a
-  // length), which is ten times faster than copying it to an Array first
+  // length), which is ten times faster than copying it to a new Array first.
+  // A long text within the data goes in pieces of R_BYTES_PIECE characters
+  // copied into r_bytesPiece, the rest as before
   function R_BytesToString(data, offset, length) {
-    var out = []
+    var out
     var i
+    var j
     var end = offset + length
     var stop
+
+    if (offset >= 0 && end <= data.length) {
+      if (length < R_BYTES_PIECE) {
+        return String.fromCharCode.apply(null, data.subarray(offset, end))
+      }
+      out = []
+      for (i = offset; i + R_BYTES_PIECE <= end; i = i + R_BYTES_PIECE) {
+        for (j = 0; j < R_BYTES_PIECE; j++) {
+          r_bytesPiece[j] = data[i + j]
+        }
+        out.push(String.fromCharCode.apply(null, r_bytesPiece))
+      }
+      offset = i
+    } else {
+      out = []
+    }
     for (i = offset; i < end; i = i + 8192) {
       stop = i + 8192 < end ? i + 8192 : end
       out.push(String.fromCharCode.apply(null, data.subarray(i, stop)))
@@ -81496,6 +82969,13 @@
       end = end + 1
     }
     return R_BytesToString(data, offset, end - offset)
+  }
+
+  // JS: R_ReadCString, but returns like itself when the text is the same, so
+  // that a name repeated in every frame of a model (its tags) is kept once
+  function R_ReadCStringLike(data, offset, maxLen, like) {
+    var s = R_ReadCString(data, offset, maxLen)
+    return s === like ? like : s
   }
 
   //### renderer/qgl.js #########################################################
@@ -81573,7 +83053,8 @@
   //         GL_LUMINANCE8_ALPHA8, 1 to 4) are converted to what WebGL 1
   //         and 2 accept, keeping the GL base format (an RGB texture has alpha 1, a
   //         luminance texture replicates its red byte). The texture keeps 8
-  //         bits per channel (GL_RGB5 and GL_RGBA4 are not reduced).
+  //         bits per channel (GL_RGB5 and GL_RGBA4 are not reduced). An RGB
+  //         texture is given to WebGL as RGBA with alpha 255 (QGL_WebGLFormat).
   //     qglReadPixels(x, y, width, height, format, type, pixels, offset)
   //         fills the Uint8Array pixels (GL_RGB or GL_RGBA, GL_UNSIGNED_BYTE,
   //         rows padded to GL_PACK_ALIGNMENT, 4, like GL), or the
@@ -81889,8 +83370,12 @@
   var qgl_flat = new Float32Array(QGL_IMM_FLOATS * 1024)
   var qgl_index32 = new Uint32Array(6144)
   var qgl_index16 = new Uint16Array(6144)
+  var qgl_prov = new Uint32Array(1024) // provoking vertex of each triangle
   var qgl_pixels = new Uint8Array(4096)
   var qgl_clipCoords = new Float64Array(4 * 1024)
+  var qgl_product = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] // QGL_MultMatrix
+  var qgl_ortho = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] // qglOrtho
+  var qgl_inverse = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] // qglClipPlane
 
   function qgl_clientArray_t() {
     this.enabled = false
@@ -82950,6 +84435,21 @@
     }
   }
 
+  // Uploads count elements of the typed array data, from element offset, to
+  // the buffer bound to target (count is never 0, which WebGL 2 takes for "to
+  // the end")
+  // JS: WebGL 2 reads them from data itself, so a draw makes no new view;
+  // WebGL 1 can only upload a whole view, which subarray makes
+  function QGL_BufferData(target, data, offset, count) {
+    var gl = qgl_gl
+
+    if (qgl_webgl2) {
+      gl.bufferData(target, data, gl.STREAM_DRAW, offset, count)
+    } else {
+      gl.bufferData(target, data.subarray(offset, offset + count), gl.STREAM_DRAW)
+    }
+  }
+
   // Uploads elements [0, numVerts) of a client array to buffer and points the
   // attribute at it
   function QGL_UploadClientArray(attr, a, buffer, numVerts, upload) {
@@ -82959,17 +84459,36 @@
     var start = a.array.byteOffset + a.offset * bpe
     var length = (numVerts - 1) * stride + a.size * bpe
     var end = a.array.byteOffset + a.array.byteLength
+    var size = a.array.BYTES_PER_ELEMENT
 
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
     if (upload) {
       if (start + length > end) {
         length = end - start
       }
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        new Uint8Array(a.array.buffer, start, length),
-        gl.STREAM_DRAW
-      )
+      // JS: on WebGL 2 the same bytes are read from the array itself when
+      // they are whole elements of it (always, for the arrays of the
+      // renderer), without a new view per draw
+      if (
+        qgl_webgl2 &&
+        length > 0 &&
+        (a.offset * bpe) % size === 0 &&
+        length % size === 0
+      ) {
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          a.array,
+          gl.STREAM_DRAW,
+          (a.offset * bpe) / size,
+          length / size
+        )
+      } else {
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Uint8Array(a.array.buffer, start, length),
+          gl.STREAM_DRAW
+        )
+      }
     }
     gl.enableVertexAttribArray(attr)
     gl.vertexAttribPointer(
@@ -83065,19 +84584,11 @@
       for (i = 0; i < count; i++) {
         qgl_index16[i] = indexes[offset + i]
       }
-      gl.bufferData(
-        gl.ELEMENT_ARRAY_BUFFER,
-        qgl_index16.subarray(0, count),
-        gl.STREAM_DRAW
-      )
+      QGL_BufferData(gl.ELEMENT_ARRAY_BUFFER, qgl_index16, 0, count)
       return gl.UNSIGNED_SHORT
     }
     if (indexes instanceof Uint32Array) {
-      gl.bufferData(
-        gl.ELEMENT_ARRAY_BUFFER,
-        indexes.subarray(offset, offset + count),
-        gl.STREAM_DRAW
-      )
+      QGL_BufferData(gl.ELEMENT_ARRAY_BUFFER, indexes, offset, count)
     } else {
       if (qgl_index32.length < count) {
         qgl_index32 = new Uint32Array(count * 2)
@@ -83085,11 +84596,7 @@
       for (i = 0; i < count; i++) {
         qgl_index32[i] = indexes[offset + i]
       }
-      gl.bufferData(
-        gl.ELEMENT_ARRAY_BUFFER,
-        qgl_index32.subarray(0, count),
-        gl.STREAM_DRAW
-      )
+      QGL_BufferData(gl.ELEMENT_ARRAY_BUFFER, qgl_index32, 0, count)
     }
     return gl.UNSIGNED_INT
   }
@@ -83222,23 +84729,28 @@
     }
   }
 
-  // Builds the triangles of a primitive in qgl_index32 and pushes the
-  // provoking vertex of each triangle (GL flat shading) to prov. Returns the
-  // number of indexes.
-  function QGL_TriangulatePrimitive(mode, n, prov) {
+  // Builds the triangles of a primitive in qgl_index32 and the provoking
+  // vertex of each triangle (GL flat shading) in qgl_prov (one per triangle,
+  // so at most n). Returns the number of indexes.
+  function QGL_TriangulatePrimitive(mode, n) {
     var idx
+    var prov
     var count = 0
     var i
 
     QGL_GrowIndex32(n * 3 + 6)
+    if (qgl_prov.length < n) {
+      qgl_prov = new Uint32Array(n * 2)
+    }
     idx = qgl_index32
+    prov = qgl_prov
     switch (mode) {
       case GL_TRIANGLES:
         for (i = 0; i + 2 < n; i = i + 3) {
           idx[count + 0] = i
           idx[count + 1] = i + 1
           idx[count + 2] = i + 2
-          prov.push(i + 2)
+          prov[count / 3] = i + 2
           count = count + 3
         }
         break
@@ -83252,7 +84764,7 @@
             idx[count + 1] = i + 1
           }
           idx[count + 2] = i + 2
-          prov.push(i + 2)
+          prov[count / 3] = i + 2
           count = count + 3
         }
         break
@@ -83262,7 +84774,7 @@
           idx[count + 0] = 0
           idx[count + 1] = i
           idx[count + 2] = i + 1
-          prov.push(mode === GL_POLYGON ? 0 : i + 1)
+          prov[count / 3] = mode === GL_POLYGON ? 0 : i + 1
           count = count + 3
         }
         break
@@ -83274,8 +84786,8 @@
           idx[count + 3] = i
           idx[count + 4] = i + 2
           idx[count + 5] = i + 3
-          prov.push(i + 3)
-          prov.push(i + 3)
+          prov[count / 3] = i + 3
+          prov[count / 3 + 1] = i + 3
           count = count + 6
         }
         break
@@ -83287,8 +84799,8 @@
           idx[count + 3] = i
           idx[count + 4] = i + 3
           idx[count + 5] = i + 2
-          prov.push(i + 3)
-          prov.push(i + 3)
+          prov[count / 3] = i + 3
+          prov[count / 3 + 1] = i + 3
           count = count + 6
         }
         break
@@ -83363,7 +84875,6 @@
     var i
     var j
     var tri
-    var prov = []
     var ntri
     var size
 
@@ -83384,7 +84895,7 @@
       }
       return count
     }
-    ntri = QGL_TriangulatePrimitive(mode, n, prov)
+    ntri = QGL_TriangulatePrimitive(mode, n)
     tri = new Uint32Array(qgl_index32.subarray(0, ntri))
     QGL_GrowIndex32(ntri * 2 + 8)
     idx = qgl_index32
@@ -83406,7 +84917,6 @@
     var st = qgl_st
     var p
     var count
-    var prov = []
     var i
     var j
     var v
@@ -83422,11 +84932,7 @@
     gl.bindBuffer(gl.ARRAY_BUFFER, qgl_immVbo)
 
     if (isLine) {
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        qgl_imm.subarray(0, n * QGL_IMM_FLOATS),
-        gl.STREAM_DRAW
-      )
+      QGL_BufferData(gl.ARRAY_BUFFER, qgl_imm, 0, n * QGL_IMM_FLOATS)
       QGL_SetupImmediateArrays(p)
       gl.drawArrays(mode, 0, n)
       return
@@ -83437,18 +84943,14 @@
       if (!count) {
         return
       }
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        qgl_imm.subarray(0, n * QGL_IMM_FLOATS),
-        gl.STREAM_DRAW
-      )
+      QGL_BufferData(gl.ARRAY_BUFFER, qgl_imm, 0, n * QGL_IMM_FLOATS)
       QGL_SetupImmediateArrays(p)
       indexType = QGL_UploadIndexes(qgl_index32, 0, count, n - 1)
       gl.drawElements(gl.LINES, count, indexType, 0)
       return
     }
 
-    count = QGL_TriangulatePrimitive(mode, n, prov)
+    count = QGL_TriangulatePrimitive(mode, n)
     if (!count) {
       return
     }
@@ -83465,26 +84967,18 @@
         for (j = 0; j < QGL_IMM_FLOATS; j++) {
           f[o + j] = qgl_imm[v + j]
         }
-        v = prov[(i / 3) | 0] * QGL_IMM_FLOATS
+        v = qgl_prov[(i / 3) | 0] * QGL_IMM_FLOATS
         for (j = 4; j < 8; j++) {
           f[o + j] = qgl_imm[v + j]
         }
       }
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        f.subarray(0, count * QGL_IMM_FLOATS),
-        gl.STREAM_DRAW
-      )
+      QGL_BufferData(gl.ARRAY_BUFFER, f, 0, count * QGL_IMM_FLOATS)
       QGL_SetupImmediateArrays(p)
       gl.drawArrays(gl.TRIANGLES, 0, count)
       return
     }
 
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      qgl_imm.subarray(0, n * QGL_IMM_FLOATS),
-      gl.STREAM_DRAW
-    )
+    QGL_BufferData(gl.ARRAY_BUFFER, qgl_imm, 0, n * QGL_IMM_FLOATS)
     QGL_SetupImmediateArrays(p)
     indexType = QGL_UploadIndexes(qgl_index32, 0, count, n - 1)
     gl.drawElements(gl.TRIANGLES, count, indexType, 0)
@@ -83732,9 +85226,9 @@
     }
   }
 
-  // m = m * n (column-major)
+  // m = m * n (column-major), through qgl_product
   function QGL_MultMatrix(m, n) {
-    var r = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var r = qgl_product
     var i
     var j
     for (i = 0; i < 4; i++) {
@@ -83822,10 +85316,14 @@
   }
 
   function qglOrtho(left, right, bottom, top, zNear, zFar) {
-    var o = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    var o = qgl_ortho
+    var i
     if (left === right || bottom === top || zNear === zFar) {
       QGL_SetError(GL_INVALID_VALUE)
       return
+    }
+    for (i = 0; i < 16; i++) {
+      o[i] = i === 15 ? 1 : 0
     }
     o[0] = 2 / (right - left)
     o[5] = 2 / (top - bottom)
@@ -83837,9 +85335,9 @@
     QGL_MatrixChanged()
   }
 
-  // inverse of a column-major 4x4 matrix, null when singular
+  // inverse of a column-major 4x4 matrix, in qgl_inverse; null when singular
   function QGL_InvertMatrix(m) {
-    var inv = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var inv = qgl_inverse
     var det
     var i
 
@@ -84292,11 +85790,17 @@
     }
   }
 
+  // JS: a texture of base format RGB is given to WebGL as RGBA with alpha 255
+  // (QGL_ConvertPixels). It samples the same, (r, g, b, 1), and takes the same
+  // memory on the GPU, where WebGL keeps RGB textures as RGBA (ANGLE has no 24
+  // bit format on Metal or Direct3D 11). An RGB upload was converted to RGBA
+  // on the CPU of the GPU process, which the main thread waited for at the
+  // next error read, and which kept more memory there; the opaque RGBA images
+  // of Upload32 also need no RGB copy here. The emulation still treats the
+  // texture as RGB (QGL_UnitEnv).
   function QGL_WebGLFormat(base) {
     var gl = qgl_gl
     switch (base) {
-      case QGL_BASE_RGB:
-        return gl.RGB
       case QGL_BASE_LUMINANCE:
         return gl.LUMINANCE
       case QGL_BASE_LUMINANCE_ALPHA:
@@ -84307,7 +85811,8 @@
   }
 
   // Converts width * height pixels of format (GL_RGBA or GL_RGB) to the
-  // bytes of the base format
+  // bytes of the base format (RGBA with alpha 255 for RGB, see
+  // QGL_WebGLFormat)
   function QGL_ConvertPixels(base, width, height, format, pixels, offset) {
     var n = width * height
     var srcComps = format === GL_RGB ? 3 : format === GL_LUMINANCE ? 1 : 4
@@ -84316,14 +85821,12 @@
     var i
     var s
     var o = offset ? offset : 0
+    var end
 
     if (pixels === null || pixels === undefined) {
       return null
     }
     switch (base) {
-      case QGL_BASE_RGB:
-        dstComps = 3
-        break
       case QGL_BASE_LUMINANCE:
         dstComps = 1
         break
@@ -84334,25 +85837,27 @@
         dstComps = 4
         break
     }
-    if (srcComps === dstComps) {
+    if (base === QGL_BASE_RGB && srcComps === 4) {
+      // RGBA pixels whose alpha is all 255 (the opaque images of Upload32,
+      // most of them, the lightmaps, the videos) are already the bytes of
+      // an RGB texture: one byte in four is read, up to the first alpha
+      // that is not 255
+      end = o + n * 4
+      for (i = o + 3; i < end; i = i + 4) {
+        if (pixels[i] !== 255) {
+          break
+        }
+      }
+      if (i >= end) {
+        return pixels.subarray(o, end)
+      }
+    } else if (srcComps === dstComps) {
       return pixels.subarray(o, o + n * srcComps)
     }
     if (qgl_pixels.length < n * dstComps) {
       qgl_pixels = new Uint8Array(n * dstComps)
     }
     dst = qgl_pixels
-    // RGBA to RGB, the conversion of the opaque images of Upload32 (most
-    // of them), has a loop of its own, without the switch for each pixel
-    if (srcComps === 4 && dstComps === 3) {
-      s = o
-      for (i = 0; i < n * 3; i = i + 3) {
-        dst[i] = pixels[s]
-        dst[i + 1] = pixels[s + 1]
-        dst[i + 2] = pixels[s + 2]
-        s = s + 4
-      }
-      return dst.subarray(0, n * dstComps)
-    }
     for (i = 0; i < n; i++) {
       s = o + i * srcComps
       switch (dstComps) {
@@ -84363,16 +85868,12 @@
           dst[i * 2] = pixels[s]
           dst[i * 2 + 1] = srcComps === 4 ? pixels[s + 3] : 255
           break
-        case 3:
-          dst[i * 3] = pixels[s]
-          dst[i * 3 + 1] = srcComps === 1 ? pixels[s] : pixels[s + 1]
-          dst[i * 3 + 2] = srcComps === 1 ? pixels[s] : pixels[s + 2]
-          break
         default:
           dst[i * 4] = pixels[s]
           dst[i * 4 + 1] = srcComps === 1 ? pixels[s] : pixels[s + 1]
           dst[i * 4 + 2] = srcComps === 1 ? pixels[s] : pixels[s + 2]
-          dst[i * 4 + 3] = srcComps === 4 ? pixels[s + 3] : 255
+          dst[i * 4 + 3] =
+            srcComps === 4 && base !== QGL_BASE_RGB ? pixels[s + 3] : 255
           break
       }
     }
@@ -85854,11 +87355,16 @@
     return true
   }
 
+  // JS: the arrays bits and huffval of get_dht (locals in C), made once:
+  // the function fills each entry it reads first
+  var get_dht_bits = new Uint8Array(17)
+  var get_dht_huffval = new Uint8Array(256)
+
   // Process a DHT marker
   function get_dht(cinfo) {
     var length
-    var bits = new Uint8Array(17)
-    var huffval = new Uint8Array(256)
+    var bits = get_dht_bits
+    var huffval = get_dht_huffval
     var i
     var index
     var count
@@ -87007,6 +88513,11 @@
     cinfo.rec_outbuf_height = 1
   }
 
+  // JS: the table of prepare_range_limit_table is made once, for every
+  // decompressor (C allocates the same table for each one): it does not
+  // depend on the image, and nothing writes it after that function
+  var jpeg_range_limit_table = null
+
   // Several decompression processes need to range-limit values.
   // JS: sample_range_limit is the table; sample_range_limit_base is the
   // index of table[0] (C keeps a pointer RANGE_CENTER bytes into it)
@@ -87014,10 +88525,14 @@
     var table
     var i
 
+    cinfo.sample_range_limit_base = RANGE_CENTER
+    if (jpeg_range_limit_table !== null) {
+      cinfo.sample_range_limit = jpeg_range_limit_table
+      return
+    }
     table = new Uint8Array(RANGE_CENTER * 2 + MAXJSAMPLE + 1)
     // First segment of range limit table: limit[x] = 0 for x < 0
     cinfo.sample_range_limit = table
-    cinfo.sample_range_limit_base = RANGE_CENTER
     // Main part of range limit table: limit[x] = x
     for (i = 0; i <= MAXJSAMPLE; i++) {
       table[RANGE_CENTER + i] = i
@@ -87026,6 +88541,7 @@
     for (; i <= MAXJSAMPLE + RANGE_CENTER; i++) {
       table[RANGE_CENTER + i] = MAXJSAMPLE
     }
+    jpeg_range_limit_table = table
   }
 
   // Master selection of decompression modules.
@@ -87141,6 +88657,11 @@
     [35, 36, 48, 49, 57, 58, 62, 63],
   ]
 
+  // JS: the arrays huffsize and huffcode of jpeg_make_d_derived_tbl (locals
+  // in C), made once: the function fills each entry it reads first
+  var jpeg_make_d_derived_tbl_huffsize = new Int32Array(257)
+  var jpeg_make_d_derived_tbl_huffcode = new Uint32Array(257)
+
   // Compute the derived values for a Huffman table.
   // This routine also performs some validation checks on the table.
   // JS: returns the derived table (C fills *pdtbl, allocating it if NULL)
@@ -87153,8 +88674,8 @@
     var numsymbols
     var lookbits
     var ctr
-    var huffsize = new Int32Array(257)
-    var huffcode = new Uint32Array(257)
+    var huffsize = jpeg_make_d_derived_tbl_huffsize
+    var huffcode = jpeg_make_d_derived_tbl_huffcode
     var code
     var sym
 
@@ -88653,18 +90174,24 @@
       compptr.coef = jpeg_alloc_large(
         cinfo,
         Int16Array,
-        compptr.blocks_w * compptr.blocks_h * DCTSIZE2
+        compptr.blocks_w * compptr.blocks_h * DCTSIZE2,
+        R_SCRATCH_JPEG_COEF + ci
       )
     }
   }
 
   // JS: allocation of the big arrays; an allocation that fails stops with
-  // JERR_OUT_OF_MEMORY like the memory manager of C
-  function jpeg_alloc_large(cinfo, type, size) {
+  // JERR_OUT_OF_MEMORY like the memory manager of C. They are views of the
+  // scratch buffer slot of the images (R_ImageScratch, tr_image.js), which
+  // the next image uses again: the coefficients (Int16Array) are zeroed like
+  // the pre-zeroed virtual arrays of C, the sample planes are written in full
+  // by the IDCT (decompress_data, decompress_smooth_data) before they are read
+  function jpeg_alloc_large(cinfo, type, size, slot) {
     var a = null
+    var zero = type === Int16Array
 
     try {
-      a = new type(size)
+      a = new type(R_ImageScratch(slot, zero ? size * 2 : size, zero), 0, size)
     } catch (err) {
       a = null
     }
@@ -90064,12 +91591,25 @@
   // JS: build_ycc_rgb_table (r, b = 1.402, 1.772; g = 0.714136286,
   // 0.344136286) and build_bg_ycc_rgb_table (2.804, 3.544; 1.428272572,
   // 0.688272572) in one function. The INT32 values of C fit in 32 bits, so
-  // the tables are Int32Arrays and RIGHT_SHIFT is >>.
-  function build_ycc_rgb_table_coefs(cinfo, cr_r, cb_b, cr_g, cb_g) {
+  // the tables are Int32Arrays and RIGHT_SHIFT is >>. Each of the two sets
+  // of tables (which) is made once, for every decompressor (C allocates the
+  // same tables for each one): they do not depend on the image, and nothing
+  // writes them after this function.
+  var build_ycc_rgb_tables = [null, null]
+
+  function build_ycc_rgb_table_coefs(cinfo, which, cr_r, cb_b, cr_g, cb_g) {
     var cconvert = cinfo.cconvert
     var i
     var x
+    var tabs = build_ycc_rgb_tables[which]
 
+    if (tabs !== null) {
+      cconvert.Cr_r_tab = tabs.Cr_r_tab
+      cconvert.Cb_b_tab = tabs.Cb_b_tab
+      cconvert.Cr_g_tab = tabs.Cr_g_tab
+      cconvert.Cb_g_tab = tabs.Cb_g_tab
+      return
+    }
     cconvert.Cr_r_tab = new Int32Array(MAXJSAMPLE + 1)
     cconvert.Cb_b_tab = new Int32Array(MAXJSAMPLE + 1)
     cconvert.Cr_g_tab = new Int32Array(MAXJSAMPLE + 1)
@@ -90095,16 +91635,22 @@
       // We also add in ONE_HALF so that need not do it in inner loop
       cconvert.Cb_g_tab[i] = -cb_g * x + ONE_HALF
     }
+    build_ycc_rgb_tables[which] = {
+      Cr_r_tab: cconvert.Cr_r_tab,
+      Cb_b_tab: cconvert.Cb_b_tab,
+      Cr_g_tab: cconvert.Cr_g_tab,
+      Cb_g_tab: cconvert.Cb_g_tab,
+    }
   }
 
   // Normal case, sYCC
   function build_ycc_rgb_table(cinfo) {
-    build_ycc_rgb_table_coefs(cinfo, 1.402, 1.772, 0.714136286, 0.344136286)
+    build_ycc_rgb_table_coefs(cinfo, 0, 1.402, 1.772, 0.714136286, 0.344136286)
   }
 
   // Wide gamut case, bg-sYCC
   function build_bg_ycc_rgb_table(cinfo) {
-    build_ycc_rgb_table_coefs(cinfo, 2.804, 3.544, 1.428272572, 0.688272572)
+    build_ycc_rgb_table_coefs(cinfo, 1, 2.804, 3.544, 1.428272572, 0.688272572)
   }
 
   // Convert some rows of samples to the output colorspace.
@@ -90327,7 +91873,8 @@
       compptr.plane = jpeg_alloc_large(
         cinfo,
         Uint8Array,
-        compptr.plane_stride * compptr.height_in_blocks * compptr.DCT_v_scaled_size
+        compptr.plane_stride * compptr.height_in_blocks * compptr.DCT_v_scaled_size,
+        R_SCRATCH_JPEG_PLANE + ci
       )
     }
     if (cinfo.master.smooth) {
@@ -93330,7 +94877,9 @@
       memcount = pixelcount * 4
       row_stride = cinfo.output_width * cinfo.output_components
 
-      out = new Uint8Array(memcount)
+      // JS: in the scratch buffer of the pixels (R_ImageScratch, tr_image.js);
+      // every byte is written below
+      out = R_ImageScratchBytes(R_SCRATCH_PIC, memcount)
 
       // Step 6: while (scan lines remain to be read)
       //           jpeg_read_scanlines(...);
@@ -96449,7 +97998,9 @@
       ri.Error(ERR_DROP, "LoadTGA: " + name + " has an invalid image size")
     }
 
-    targa_rgba = new Uint8Array(numPixels)
+    // JS: in the scratch buffer of the pixels (R_ImageScratch); every pixel
+    // is written below, or an error stops the load
+    targa_rgba = R_ImageScratchBytes(R_SCRATCH_PIC, numPixels)
 
     if (id_length !== 0) {
       if (buf_p + id_length > end) {
@@ -96686,6 +98237,71 @@
   // JS: images are Uint8Arrays of RGBA bytes (C casts them to unsigned *)
   var s_intensitytable = new Uint8Array(256)
   var s_gammatable = new Uint8Array(256)
+
+  // JS: the temporary buffers of the image being loaded. C takes them from
+  // malloc (the pixels of R_LoadJPG and R_LoadTGA, and the big arrays of the
+  // memory manager of libjpeg, jpeg_alloc_large) and from the temporary hunk
+  // memory (Upload32), and frees them after each image. Here each kind of
+  // buffer is one ArrayBuffer, which grows to the largest image and is used
+  // again by the next one, instead of new arrays for each image (about 60 MB
+  // for a map like q3dm1). R_ImageScratchFrame drops them at the end of a
+  // frame when no image was loaded since the end of the frame before, so
+  // they are kept only while images are being loaded.
+  var R_SCRATCH_PIC = 0 // the pixels made by R_LoadJPG and R_LoadTGA
+  var R_SCRATCH_RESAMPLED = 1 // resampledBuffer of Upload32
+  var R_SCRATCH_SCALED = 2 // scaledBuffer of Upload32
+  var R_SCRATCH_JPEG_COEF = 3 // the coefficients of each JPEG component
+  var R_SCRATCH_JPEG_PLANE = R_SCRATCH_JPEG_COEF + MAX_COMPONENTS // its samples
+  var R_SCRATCH_COUNT = R_SCRATCH_JPEG_PLANE + MAX_COMPONENTS
+  var r_imageScratch = []
+  var r_imageScratchUsed = false // an image was loaded since the last frame
+  var r_imageScratchHeld = false // r_imageScratch holds a buffer
+
+  // JS: returns the ArrayBuffer of slot, of at least bytes bytes; with zero,
+  // its first bytes bytes are 0, like a new array
+  function R_ImageScratch(slot, bytes, zero) {
+    var buf = r_imageScratch[slot]
+    var words
+    var tail
+    var i
+
+    r_imageScratchUsed = true
+    if (!buf || buf.byteLength < bytes) {
+      buf = new ArrayBuffer(bytes)
+      r_imageScratch[slot] = buf
+      r_imageScratchHeld = true
+    } else if (zero) {
+      words = new Int32Array(buf, 0, bytes >> 2)
+      for (i = 0; i < words.length; i++) {
+        words[i] = 0
+      }
+      if (bytes & 3) {
+        tail = new Uint8Array(buf, bytes & ~3, bytes & 3)
+        for (i = 0; i < tail.length; i++) {
+          tail[i] = 0
+        }
+      }
+    }
+    return buf
+  }
+
+  // JS: a Uint8Array of n bytes in the buffer of slot (R_ImageScratch)
+  function R_ImageScratchBytes(slot, n) {
+    return new Uint8Array(R_ImageScratch(slot, n, false), 0, n)
+  }
+
+  // JS: called by RE_EndFrame (see R_ImageScratch)
+  function R_ImageScratchFrame() {
+    var i
+
+    if (r_imageScratchHeld && !r_imageScratchUsed) {
+      for (i = 0; i < R_SCRATCH_COUNT; i++) {
+        r_imageScratch[i] = null
+      }
+      r_imageScratchHeld = false
+    }
+    r_imageScratchUsed = false
+  }
 
   var gl_filter_min = GL_LINEAR_MIPMAP_NEAREST
   var gl_filter_max = GL_LINEAR
@@ -97344,7 +98960,13 @@
     }
 
     if (scaled_width !== width || scaled_height !== height) {
-      resampledBuffer = new Uint8Array(scaled_width * scaled_height * 4)
+      // JS: the scratch buffers of Upload32 stand for the temporary hunk
+      // memory of C (R_ImageScratch); ResampleTexture and the copy below write
+      // every byte of them that is read
+      resampledBuffer = R_ImageScratchBytes(
+        R_SCRATCH_RESAMPLED,
+        scaled_width * scaled_height * 4
+      )
       ResampleTexture(
         data,
         width,
@@ -97389,7 +99011,7 @@
       scaled_height = scaled_height >> 1
     }
 
-    scaledBuffer = new Uint8Array(4 * scaled_width * scaled_height)
+    // JS: scaledBuffer is taken below, where it is used (C allocates it here)
 
     //
     // scan the texture for each channel's max values
@@ -97495,6 +99117,10 @@
       image.uploadHeight = scaled_height
       image.internalFormat = internalFormat
     } else {
+      scaledBuffer = R_ImageScratchBytes(
+        R_SCRATCH_SCALED,
+        4 * scaled_width * scaled_height
+      )
       if (scaled_width === width && scaled_height === height) {
         scaledBuffer.set(data.subarray(0, width * height * 4))
       } else {
@@ -100909,7 +102535,7 @@
     cmdList = backEndData.commands
 
     if (cmdList) {
-      for (c = 0; c < cmdList.cmds.length; c++) {
+      for (c = 0; c < cmdList.numCmds; c++) {
         curCmd = cmdList.cmds[c]
 
         switch (curCmd.commandId) {
@@ -104970,31 +106596,44 @@
     }
 
     // swap all the frames
+    // JS: into the Float32Array header.frames, MD3FRAME_FLOATS floats a frame
+    // (see MD3FRAME_FLOATS), the names into header.frameNames
+    header.frames = new Float32Array(header.numFrames * MD3FRAME_FLOATS)
     for (i = 0; i < header.numFrames; i++) {
       ofs = data.getInt32(92, true) + i * MD3FRAME_SIZE
-      frame = new md3Frame_t()
-      header.frames.push(frame)
-      frame.radius = data.getFloat32(ofs + 36, true)
+      frame = i * MD3FRAME_FLOATS
+      header.frames[frame + 9] = data.getFloat32(ofs + 36, true)
       for (j = 0; j < 3; j++) {
-        frame.bounds[0][j] = data.getFloat32(ofs + j * 4, true)
-        frame.bounds[1][j] = data.getFloat32(ofs + 12 + j * 4, true)
-        frame.localOrigin[j] = data.getFloat32(ofs + 24 + j * 4, true)
+        header.frames[frame + j] = data.getFloat32(ofs + j * 4, true)
+        header.frames[frame + 3 + j] = data.getFloat32(ofs + 12 + j * 4, true)
+        header.frames[frame + 6 + j] = data.getFloat32(ofs + 24 + j * 4, true)
       }
-      frame.name = R_ReadCString(buffer, ofs + 40, 16)
+      header.frameNames.push(
+        R_ReadCStringLike(buffer, ofs + 40, 16, header.frameNames[i - 1])
+      )
     }
 
     // swap all the tags
+    // JS: into the Float32Array header.tags, MD3TAG_FLOATS floats a tag (see
+    // MD3TAG_FLOATS), the names into header.tagNames
     n = header.numTags * header.numFrames
+    header.tags = new Float32Array(n > 0 ? n * MD3TAG_FLOATS : 0)
     for (i = 0; i < n; i++) {
       ofs = data.getInt32(96, true) + i * MD3TAG_SIZE
-      tag = new md3Tag_t()
-      header.tags.push(tag)
-      tag.name = R_ReadCString(buffer, ofs, MAX_QPATH)
+      tag = i * MD3TAG_FLOATS
+      header.tagNames.push(
+        R_ReadCStringLike(
+          buffer,
+          ofs,
+          MAX_QPATH,
+          header.tagNames[i - header.numTags]
+        )
+      )
       for (j = 0; j < 3; j++) {
-        tag.origin[j] = data.getFloat32(ofs + 64 + j * 4, true)
-        tag.axis[0][j] = data.getFloat32(ofs + 76 + j * 4, true)
-        tag.axis[1][j] = data.getFloat32(ofs + 88 + j * 4, true)
-        tag.axis[2][j] = data.getFloat32(ofs + 100 + j * 4, true)
+        header.tags[tag + j] = data.getFloat32(ofs + 64 + j * 4, true)
+        header.tags[tag + 3 + j] = data.getFloat32(ofs + 76 + j * 4, true)
+        header.tags[tag + 6 + j] = data.getFloat32(ofs + 88 + j * 4, true)
+        header.tags[tag + 9 + j] = data.getFloat32(ofs + 100 + j * 4, true)
       }
     }
 
@@ -105576,6 +107215,8 @@
   R_GetTag
   ================
   */
+  // JS: returns the offset of the floats of the tag in mod.tags (see
+  // MD3TAG_FLOATS), or -1 where C returns NULL
   function R_GetTag(mod, frame, tagName) {
     var tag
     var i
@@ -105586,15 +107227,15 @@
     }
 
     for (i = 0; i < mod.numTags; i++) {
-      tag = mod.tags[frame * mod.numTags + i]
+      tag = frame * mod.numTags + i
       // JS: C reads memory before the tags for a negative frame; here the tag
       // is missing, and a missing tag is not found
-      if (tag && tag.name === tagName) {
-        return tag // found it
+      if (mod.tagNames[tag] === tagName) {
+        return tag * MD3TAG_FLOATS // found it
       }
     }
 
-    return null
+    return -1
   }
 
   function R_GetAnimTag(mod, framenum, tagName, dest) {
@@ -105635,16 +107276,40 @@
     return null
   }
 
-  // JS: the md3Tag_t locals of R_LerpTag
+  // JS: the md3Tag_t locals of R_LerpTag, and the floats of the two tags
+  // R_GetAnimTag fills them with, in the order of MD3TAG_FLOATS
   var R_LerpTag_start_space = new md3Tag_t()
   var R_LerpTag_end_space = new md3Tag_t()
+  var R_LerpTag_mdrTags = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  ]
+
+  // JS: copies the md3Tag_t t into tags from the offset ofs, in the order of
+  // MD3TAG_FLOATS, and returns ofs; returns -1 when t is null
+  function R_TagFloats(t, tags, ofs) {
+    var i
+
+    if (!t) {
+      return -1
+    }
+    for (i = 0; i < 3; i++) {
+      tags[ofs + i] = t.origin[i]
+      tags[ofs + 3 + i] = t.axis[0][i]
+      tags[ofs + 6 + i] = t.axis[1][i]
+      tags[ofs + 9 + i] = t.axis[2][i]
+    }
+    return ofs
+  }
 
   /*
   ================
   R_LerpTag
   ================
   */
-  // JS: returns true or false (C returns qtrue or qfalse as an int)
+  // JS: returns true or false (C returns qtrue or qfalse as an int). start
+  // and end are the offsets of the two tags in the floats of tags (see
+  // MD3TAG_FLOATS), -1 where C has NULL: tags is md3[0].tags for an md3
+  // model, R_LerpTag_mdrTags for an MDR model.
   function R_LerpTag(tag, handle, startFrame, endFrame, frac, tagName) {
     var start
     var end
@@ -105652,17 +107317,22 @@
     var frontLerp
     var backLerp
     var model
+    var tags
 
     model = R_GetModelByHandle(handle)
     if (!model.md3[0]) {
       if (model.type === MOD_MDR) {
-        start = R_GetAnimTag(
-          model.modelData,
-          startFrame,
-          tagName,
-          R_LerpTag_start_space
+        tags = R_LerpTag_mdrTags
+        start = R_TagFloats(
+          R_GetAnimTag(model.modelData, startFrame, tagName, R_LerpTag_start_space),
+          tags,
+          0
         )
-        end = R_GetAnimTag(model.modelData, endFrame, tagName, R_LerpTag_end_space)
+        end = R_TagFloats(
+          R_GetAnimTag(model.modelData, endFrame, tagName, R_LerpTag_end_space),
+          tags,
+          MD3TAG_FLOATS
+        )
       } else if (model.type === MOD_IQM) {
         return R_IQMLerpTag(
           tag,
@@ -105673,14 +107343,15 @@
           tagName
         )
       } else {
-        start = end = null
+        start = end = -1
       }
     } else {
+      tags = model.md3[0].tags
       start = R_GetTag(model.md3[0], startFrame, tagName)
       end = R_GetTag(model.md3[0], endFrame, tagName)
     }
 
-    if (!start || !end) {
+    if (start < 0 || end < 0) {
       AxisClear(tag.axis)
       VectorClear(tag.origin)
       return false
@@ -105690,10 +107361,10 @@
     backLerp = 1.0 - frac
 
     for (i = 0; i < 3; i++) {
-      tag.origin[i] = start.origin[i] * backLerp + end.origin[i] * frontLerp
-      tag.axis[0][i] = start.axis[0][i] * backLerp + end.axis[0][i] * frontLerp
-      tag.axis[1][i] = start.axis[1][i] * backLerp + end.axis[1][i] * frontLerp
-      tag.axis[2][i] = start.axis[2][i] * backLerp + end.axis[2][i] * frontLerp
+      tag.origin[i] = tags[start + i] * backLerp + tags[end + i] * frontLerp
+      tag.axis[0][i] = tags[start + 3 + i] * backLerp + tags[end + 3 + i] * frontLerp
+      tag.axis[1][i] = tags[start + 6 + i] * backLerp + tags[end + 6 + i] * frontLerp
+      tag.axis[2][i] = tags[start + 9 + i] * backLerp + tags[end + 9 + i] * frontLerp
     }
     VectorNormalize(tag.axis[0])
     VectorNormalize(tag.axis[1])
@@ -105721,10 +107392,15 @@
       return
     } else if (model.type === MOD_MESH) {
       header = model.md3[0]
-      frame = header.frames[0]
+      // JS: the bounds of the frame 0 are the floats 0 to 5 of header.frames
+      frame = header.frames
 
-      VectorCopy(frame.bounds[0], mins)
-      VectorCopy(frame.bounds[1], maxs)
+      mins[0] = frame[0]
+      mins[1] = frame[1]
+      mins[2] = frame[2]
+      maxs[0] = frame[3]
+      maxs[1] = frame[4]
+      maxs[2] = frame[5]
 
       return
     } else if (model.type === MOD_MDR) {
@@ -105778,12 +107454,24 @@
   */
   // tr_mesh.c: triangle model functions
 
+  // JS: the arrays C keeps on the stack in ProjectRadius, R_CullModel and
+  // R_ComputeFogNum are made once, as none of them calls itself or keeps them:
+  // a new array on every call was garbage of every frame. Each function writes
+  // them before it reads them.
+  var ProjectRadius_p = [0, 0, 0]
+  var ProjectRadius_projected = [0, 0, 0, 0]
+  var R_CullModel_bounds = [
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var R_ComputeFogNum_localOrigin = [0, 0, 0]
+
   function ProjectRadius(r, location) {
     var pr
     var dist
     var c
-    var p = [0, 0, 0]
-    var projected = [0, 0, 0, 0]
+    var p = ProjectRadius_p
+    var projected = ProjectRadius_projected
 
     c = DotProduct(tr.viewParms.or.axis[0], tr.viewParms.or.origin)
     dist = DotProduct(tr.viewParms.or.axis[0], location) - c
@@ -105834,25 +107522,41 @@
   R_CullModel
   =============
   */
+  // JS: the localOrigin of the frame at f in frames (see MD3FRAME_FLOATS),
+  // copied into out
+  function R_MD3FrameOrigin(frames, f, out) {
+    out[0] = frames[f + 6]
+    out[1] = frames[f + 7]
+    out[2] = frames[f + 8]
+    return out
+  }
+
+  var R_CullModel_origin = [0, 0, 0]
+
   function R_CullModel(header, ent) {
-    var bounds = [
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
+    var bounds = R_CullModel_bounds
     var oldFrame
     var newFrame
     var i
     var sphereCull
     var sphereCullB
+    var frames = header.frames
+    var origin = R_CullModel_origin
 
     // compute frame pointers
-    newFrame = header.frames[ent.e.frame]
-    oldFrame = header.frames[ent.e.oldframe]
+    // JS: the offsets of the frames in header.frames (see MD3FRAME_FLOATS)
+    newFrame = ent.e.frame * MD3FRAME_FLOATS
+    oldFrame = ent.e.oldframe * MD3FRAME_FLOATS
 
     // cull bounding sphere ONLY if this is not an upscaled entity
     if (!ent.e.nonNormalizedAxes) {
       if (ent.e.frame === ent.e.oldframe) {
-        switch (R_CullLocalPointAndRadius(newFrame.localOrigin, newFrame.radius)) {
+        switch (
+          R_CullLocalPointAndRadius(
+            R_MD3FrameOrigin(frames, newFrame, origin),
+            frames[newFrame + 9]
+          )
+        ) {
           case CULL_OUT:
             tr.pc.c_sphere_cull_md3_out = tr.pc.c_sphere_cull_md3_out + 1
             return CULL_OUT
@@ -105866,13 +107570,16 @@
             break
         }
       } else {
-        sphereCull = R_CullLocalPointAndRadius(newFrame.localOrigin, newFrame.radius)
+        sphereCull = R_CullLocalPointAndRadius(
+          R_MD3FrameOrigin(frames, newFrame, origin),
+          frames[newFrame + 9]
+        )
         if (newFrame === oldFrame) {
           sphereCullB = sphereCull
         } else {
           sphereCullB = R_CullLocalPointAndRadius(
-            oldFrame.localOrigin,
-            oldFrame.radius
+            R_MD3FrameOrigin(frames, oldFrame, origin),
+            frames[oldFrame + 9]
           )
         }
 
@@ -105893,13 +107600,13 @@
     // calculate a bounding box in the current coordinate system
     for (i = 0; i < 3; i++) {
       bounds[0][i] =
-        oldFrame.bounds[0][i] < newFrame.bounds[0][i]
-          ? oldFrame.bounds[0][i]
-          : newFrame.bounds[0][i]
+        frames[oldFrame + i] < frames[newFrame + i]
+          ? frames[oldFrame + i]
+          : frames[newFrame + i]
       bounds[1][i] =
-        oldFrame.bounds[1][i] > newFrame.bounds[1][i]
-          ? oldFrame.bounds[1][i]
-          : newFrame.bounds[1][i]
+        frames[oldFrame + 3 + i] > frames[newFrame + 3 + i]
+          ? frames[oldFrame + 3 + i]
+          : frames[newFrame + 3 + i]
     }
 
     switch (R_CullLocalBox(bounds)) {
@@ -105922,6 +107629,9 @@
 
   =================
   */
+  var R_ComputeLOD_mins = [0, 0, 0]
+  var R_ComputeLOD_maxs = [0, 0, 0]
+
   function R_ComputeLOD(ent) {
     var radius
     var flod
@@ -105931,6 +107641,9 @@
     var mdr
     var mdrframe
     var lod
+    var f
+    var mins
+    var maxs
 
     if (tr.currentModel.numLods < 2) {
       // model has only 1 LOD level, skip computations and bias
@@ -105946,9 +107659,19 @@
 
         radius = RadiusFromBounds(mdrframe.bounds[0], mdrframe.bounds[1])
       } else {
-        frame = tr.currentModel.md3[0].frames[ent.e.frame]
+        // JS: the bounds of the frame, from md3[0].frames (see MD3FRAME_FLOATS)
+        frame = tr.currentModel.md3[0].frames
+        f = ent.e.frame * MD3FRAME_FLOATS
+        mins = R_ComputeLOD_mins
+        maxs = R_ComputeLOD_maxs
+        mins[0] = frame[f]
+        mins[1] = frame[f + 1]
+        mins[2] = frame[f + 2]
+        maxs[0] = frame[f + 3]
+        maxs[1] = frame[f + 4]
+        maxs[2] = frame[f + 5]
 
-        radius = RadiusFromBounds(frame.bounds[0], frame.bounds[1])
+        radius = RadiusFromBounds(mins, maxs)
       }
 
       if ((projectedRadius = ProjectRadius(radius, ent.e.origin)) !== 0) {
@@ -105990,27 +107713,36 @@
 
   =================
   */
+  var R_ComputeFogNum_origin = [0, 0, 0]
+
   function R_ComputeFogNum(header, ent) {
     var i
     var j
     var fog
     var md3Frame
-    var localOrigin = [0, 0, 0]
+    var localOrigin = R_ComputeFogNum_localOrigin
+    var radius
 
     if (tr.refdef.rdflags & RDF_NOWORLDMODEL) {
       return 0
     }
 
     // FIXME: non-normalized axis issues
-    md3Frame = header.frames[ent.e.frame]
-    VectorAdd(ent.e.origin, md3Frame.localOrigin, localOrigin)
+    // JS: the offset of the frame in header.frames (see MD3FRAME_FLOATS)
+    md3Frame = ent.e.frame * MD3FRAME_FLOATS
+    VectorAdd(
+      ent.e.origin,
+      R_MD3FrameOrigin(header.frames, md3Frame, R_ComputeFogNum_origin),
+      localOrigin
+    )
+    radius = header.frames[md3Frame + 9]
     for (i = 1; i < tr.world.numfogs; i++) {
       fog = tr.world.fogs[i]
       for (j = 0; j < 3; j++) {
-        if (localOrigin[j] - md3Frame.radius >= fog.bounds[1][j]) {
+        if (localOrigin[j] - radius >= fog.bounds[1][j]) {
           break
         }
-        if (localOrigin[j] + md3Frame.radius <= fog.bounds[0][j]) {
+        if (localOrigin[j] + radius <= fog.bounds[0][j]) {
           break
         }
       }
@@ -106222,10 +107954,14 @@
   // JS: the drawVert_t ctrl[MAX_GRID_SIZE][MAX_GRID_SIZE] arrays that C keeps
   // on the stack of R_SubdividePatchToGrid, R_GridInsertColumn and
   // R_GridInsertRow are one array of objects, allocated on first use (none of
-  // these functions calls another while it uses it). Struct assignments of
-  // drawVert_t become drawVert_copy.
+  // these functions calls another while it uses it) and dropped at the end of
+  // RE_LoadWorldMapStep, as only the loading of a world uses it. Struct
+  // assignments of drawVert_t become drawVert_copy.
   var curve_ctrl = null
   var curve_temp = new drawVert_t()
+  // JS: two vertexes of a grid, copied out of its packed vertexes
+  var curve_a = new drawVert_t()
+  var curve_b = new drawVert_t()
 
   function R_GetCtrl() {
     var i
@@ -106242,6 +107978,75 @@
       }
     }
     return curve_ctrl
+  }
+
+  // JS: copies the drawVert_t dv into the vertex i of the packed vertexes of
+  // grid (see srfGridMesh_t)
+  function R_GridSetVert(grid, i, dv) {
+    var v = grid.verts
+    var o = i * DV_SIZE
+    var c = (o + DV_COLOR) * 8
+
+    v[o] = dv.xyz[0]
+    v[o + 1] = dv.xyz[1]
+    v[o + 2] = dv.xyz[2]
+    v[o + DV_ST] = dv.st[0]
+    v[o + DV_ST + 1] = dv.st[1]
+    v[o + DV_LIGHTMAP] = dv.lightmap[0]
+    v[o + DV_LIGHTMAP + 1] = dv.lightmap[1]
+    v[o + DV_NORMAL] = dv.normal[0]
+    v[o + DV_NORMAL + 1] = dv.normal[1]
+    v[o + DV_NORMAL + 2] = dv.normal[2]
+    grid.vertBytes[c] = dv.color[0]
+    grid.vertBytes[c + 1] = dv.color[1]
+    grid.vertBytes[c + 2] = dv.color[2]
+    grid.vertBytes[c + 3] = dv.color[3]
+  }
+
+  // JS: copies the vertex i of grid into the drawVert_t dv, and returns dv
+  // (C reads grid->verts[i])
+  function R_GridGetVert(grid, i, dv) {
+    var v = grid.verts
+    var o = i * DV_SIZE
+    var c = (o + DV_COLOR) * 8
+
+    dv.xyz[0] = v[o]
+    dv.xyz[1] = v[o + 1]
+    dv.xyz[2] = v[o + 2]
+    dv.st[0] = v[o + DV_ST]
+    dv.st[1] = v[o + DV_ST + 1]
+    dv.lightmap[0] = v[o + DV_LIGHTMAP]
+    dv.lightmap[1] = v[o + DV_LIGHTMAP + 1]
+    dv.normal[0] = v[o + DV_NORMAL]
+    dv.normal[1] = v[o + DV_NORMAL + 1]
+    dv.normal[2] = v[o + DV_NORMAL + 2]
+    dv.color[0] = grid.vertBytes[c]
+    dv.color[1] = grid.vertBytes[c + 1]
+    dv.color[2] = grid.vertBytes[c + 2]
+    dv.color[3] = grid.vertBytes[c + 3]
+    return dv
+  }
+
+  // JS: the xyz of the vertex i of grid, copied into out (C reads
+  // grid->verts[i].xyz)
+  function R_GridXYZ(grid, i, out) {
+    var o = i * DV_SIZE
+
+    out[0] = grid.verts[o]
+    out[1] = grid.verts[o + 1]
+    out[2] = grid.verts[o + 2]
+    return out
+  }
+
+  // JS: the normal of the vertex i of grid, copied into out (C reads
+  // grid->verts[i].normal)
+  function R_GridNormal(grid, i, out) {
+    var o = i * DV_SIZE + DV_NORMAL
+
+    out[0] = grid.verts[o]
+    out[1] = grid.verts[o + 1]
+    out[2] = grid.verts[o + 2]
+    return out
   }
 
   // JS: float errorTable[2][MAX_GRID_SIZE]
@@ -106540,14 +108345,14 @@
     grid.width = width
     grid.height = height
     grid.surfaceType = SF_GRID
-    for (i = 0; i < width * height; i++) {
-      grid.verts.push(new drawVert_t())
-    }
+    // JS: the packed vertexes (see srfGridMesh_t)
+    grid.verts = new Float64Array(width * height * DV_SIZE)
+    grid.vertBytes = new Uint8Array(grid.verts.buffer)
     ClearBounds(grid.meshBounds[0], grid.meshBounds[1])
     for (i = 0; i < width; i++) {
       for (j = 0; j < height; j++) {
-        vert = grid.verts[j * width + i]
-        drawVert_copy(ctrl[j][i], vert)
+        vert = ctrl[j][i]
+        R_GridSetVert(grid, j * width + i, vert)
         AddPointToBounds(vert.xyz, grid.meshBounds[0], grid.meshBounds[1])
       }
     }
@@ -106774,9 +108579,10 @@
       if (i === column) {
         //insert new column
         for (j = 0; j < grid.height; j++) {
+          // JS: the two vertexes of grid are copied out first
           LerpDrawVert(
-            grid.verts[j * grid.width + i - 1],
-            grid.verts[j * grid.width + i],
+            R_GridGetVert(grid, j * grid.width + i - 1, curve_a),
+            R_GridGetVert(grid, j * grid.width + i, curve_b),
             ctrl[j][i]
           )
           if (j === row) {
@@ -106788,7 +108594,7 @@
       }
       errorTable[0][i] = grid.widthLodError[oldwidth]
       for (j = 0; j < grid.height; j++) {
-        drawVert_copy(grid.verts[j * grid.width + oldwidth], ctrl[j][i])
+        R_GridGetVert(grid, j * grid.width + oldwidth, ctrl[j][i])
       }
       oldwidth = oldwidth + 1
     }
@@ -106837,9 +108643,10 @@
       if (i === row) {
         //insert new row
         for (j = 0; j < grid.width; j++) {
+          // JS: the two vertexes of grid are copied out first
           LerpDrawVert(
-            grid.verts[(i - 1) * grid.width + j],
-            grid.verts[i * grid.width + j],
+            R_GridGetVert(grid, (i - 1) * grid.width + j, curve_a),
+            R_GridGetVert(grid, i * grid.width + j, curve_b),
             ctrl[i][j]
           )
           if (j === column) {
@@ -106851,7 +108658,7 @@
       }
       errorTable[1][i] = grid.heightLodError[oldheight]
       for (j = 0; j < grid.width; j++) {
-        drawVert_copy(grid.verts[oldheight * grid.width + j], ctrl[i][j])
+        R_GridGetVert(grid, oldheight * grid.width + j, ctrl[i][j])
       }
       oldheight = oldheight + 1
     }
@@ -106941,6 +108748,22 @@
   var c_subdivisions = 0
   // eslint-disable-next-line no-unused-vars
   var c_gridVerts = 0
+
+  // JS: the points and the indexes of all the faces of the world being loaded
+  // (see srfSurfaceFace_t), made by R_LoadSurfaces, and how much of them the
+  // faces parsed so far use
+  var bsp_facePoints = null
+  var bsp_faceIndexes = null
+  var bsp_facePointsUsed = 0
+  var bsp_faceIndexesUsed = 0
+
+  // JS: xyz of grid vertexes, copied out of their packed vertexes (see
+  // srfGridMesh_t) for the stitching of the patches
+  var bsp_v1 = [0, 0, 0]
+  var bsp_v2 = [0, 0, 0]
+  var bsp_point = [0, 0, 0]
+  // JS: the xyz of a vertex of a triangle soup, read from the file
+  var bsp_xyz = [0, 0, 0]
 
   //===============================================================================
 
@@ -107286,9 +109109,23 @@
     cv.surfaceType = SF_FACE
     cv.numPoints = numPoints
     cv.numIndices = numIndexes
-    cv.points = new Float32Array(numPoints * VERTEXSIZE)
-    cv.pointBytes = new Uint8Array(cv.points.buffer)
-    cv.indexes = new Int32Array(numIndexes)
+    // JS: views on the next points and indexes of the arrays of all the faces
+    // (see srfSurfaceFace_t), which R_LoadSurfaces sized
+    cv.points = bsp_facePoints.subarray(
+      bsp_facePointsUsed,
+      bsp_facePointsUsed + numPoints * VERTEXSIZE
+    )
+    cv.pointBytes = new Uint8Array(
+      bsp_facePoints.buffer,
+      bsp_facePointsUsed * 4,
+      cv.points.length * 4
+    )
+    cv.indexes = bsp_faceIndexes.subarray(
+      bsp_faceIndexesUsed,
+      bsp_faceIndexesUsed + numIndexes
+    )
+    bsp_facePointsUsed = bsp_facePointsUsed + cv.points.length
+    bsp_faceIndexesUsed = bsp_faceIndexesUsed + cv.indexes.length
 
     verts = verts + v.getInt32(ds + 12, true) * 44
     for (i = 0; i < numPoints; i++) {
@@ -107422,6 +109259,7 @@
     var numIndexes
     var v = bsp_fileView
     var o
+    var d
 
     // get fog volume
     surf.fogIndex = v.getInt32(ds + 4, true) + 1
@@ -107439,10 +109277,9 @@
     tri.surfaceType = SF_TRIANGLES
     tri.numVerts = numVerts
     tri.numIndexes = numIndexes
-    tri.verts = []
-    for (i = 0; i < numVerts; i++) {
-      tri.verts.push(new drawVert_t())
-    }
+    // JS: the packed vertexes (see srfTriangles_t)
+    tri.verts = new Float32Array(numVerts * DV_SIZE)
+    tri.vertBytes = new Uint8Array(tri.verts.buffer)
     tri.indexes = new Int32Array(numIndexes)
 
     surf.data = tri
@@ -107452,17 +109289,19 @@
     verts = verts + v.getInt32(ds + 12, true) * 44
     for (i = 0; i < numVerts; i++) {
       o = verts + i * 44
+      d = i * DV_SIZE
       for (j = 0; j < 3; j++) {
-        tri.verts[i].xyz[j] = v.getFloat32(o + j * 4, true)
-        tri.verts[i].normal[j] = v.getFloat32(o + 28 + j * 4, true)
+        bsp_xyz[j] = v.getFloat32(o + j * 4, true)
+        tri.verts[d + j] = bsp_xyz[j]
+        tri.verts[d + DV_NORMAL + j] = v.getFloat32(o + 28 + j * 4, true)
       }
-      AddPointToBounds(tri.verts[i].xyz, tri.bounds[0], tri.bounds[1])
+      AddPointToBounds(bsp_xyz, tri.bounds[0], tri.bounds[1])
       for (j = 0; j < 2; j++) {
-        tri.verts[i].st[j] = v.getFloat32(o + 12 + j * 4, true)
-        tri.verts[i].lightmap[j] = v.getFloat32(o + 20 + j * 4, true)
+        tri.verts[d + DV_ST + j] = v.getFloat32(o + 12 + j * 4, true)
+        tri.verts[d + DV_LIGHTMAP + j] = v.getFloat32(o + 20 + j * 4, true)
       }
 
-      R_ColorShiftLightingBytes(fileBase, o + 40, tri.verts[i].color, 0)
+      R_ColorShiftLightingBytes(fileBase, o + 40, tri.vertBytes, (d + DV_COLOR) * 4)
     }
 
     // copy indexes
@@ -107514,28 +109353,26 @@
   returns true if there are grid points merged on a width edge
   =================
   */
+  // JS: the xyz of the vertexes are read from the packed vertexes of grid
+  // (see srfGridMesh_t)
   function R_MergedWidthPoints(grid, offset) {
     var i
     var j
+    var v = grid.verts
+    var a
+    var b
 
     for (i = 1; i < grid.width - 1; i++) {
       for (j = i + 1; j < grid.width - 1; j++) {
-        if (
-          Math.abs(grid.verts[i + offset].xyz[0] - grid.verts[j + offset].xyz[0]) >
-          0.1
-        ) {
+        a = (i + offset) * DV_SIZE
+        b = (j + offset) * DV_SIZE
+        if (Math.abs(v[a] - v[b]) > 0.1) {
           continue
         }
-        if (
-          Math.abs(grid.verts[i + offset].xyz[1] - grid.verts[j + offset].xyz[1]) >
-          0.1
-        ) {
+        if (Math.abs(v[a + 1] - v[b + 1]) > 0.1) {
           continue
         }
-        if (
-          Math.abs(grid.verts[i + offset].xyz[2] - grid.verts[j + offset].xyz[2]) >
-          0.1
-        ) {
+        if (Math.abs(v[a + 2] - v[b + 2]) > 0.1) {
           continue
         }
         return true
@@ -107551,23 +109388,26 @@
   returns true if there are grid points merged on a height edge
   =================
   */
+  // JS: the xyz of the vertexes are read from the packed vertexes of grid
+  // (see srfGridMesh_t)
   function R_MergedHeightPoints(grid, offset) {
     var i
     var j
     var a
     var b
+    var v = grid.verts
 
     for (i = 1; i < grid.height - 1; i++) {
       for (j = i + 1; j < grid.height - 1; j++) {
-        a = grid.verts[grid.width * i + offset].xyz
-        b = grid.verts[grid.width * j + offset].xyz
-        if (Math.abs(a[0] - b[0]) > 0.1) {
+        a = (grid.width * i + offset) * DV_SIZE
+        b = (grid.width * j + offset) * DV_SIZE
+        if (Math.abs(v[a] - v[b]) > 0.1) {
           continue
         }
-        if (Math.abs(a[1] - b[1]) > 0.1) {
+        if (Math.abs(v[a + 1] - v[b + 1]) > 0.1) {
           continue
         }
-        if (Math.abs(a[2] - b[2]) > 0.1) {
+        if (Math.abs(v[a + 2] - v[b + 2]) > 0.1) {
           continue
         }
         return true
@@ -107657,8 +109497,8 @@
               //
               if (
                 R_PointsApart(
-                  grid1.verts[k + offset1].xyz,
-                  grid2.verts[l + offset2].xyz,
+                  R_GridXYZ(grid1, k + offset1, bsp_v1),
+                  R_GridXYZ(grid2, l + offset2, bsp_v2),
                   0.1
                 )
               ) {
@@ -107682,8 +109522,8 @@
               //
               if (
                 R_PointsApart(
-                  grid1.verts[k + offset1].xyz,
-                  grid2.verts[grid2.width * l + offset2].xyz,
+                  R_GridXYZ(grid1, k + offset1, bsp_v1),
+                  R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v2),
                   0.1
                 )
               ) {
@@ -107720,8 +109560,8 @@
               //
               if (
                 R_PointsApart(
-                  grid1.verts[grid1.width * k + offset1].xyz,
-                  grid2.verts[l + offset2].xyz,
+                  R_GridXYZ(grid1, grid1.width * k + offset1, bsp_v1),
+                  R_GridXYZ(grid2, l + offset2, bsp_v2),
                   0.1
                 )
               ) {
@@ -107745,8 +109585,8 @@
               //
               if (
                 R_PointsApart(
-                  grid1.verts[grid1.width * k + offset1].xyz,
-                  grid2.verts[grid2.width * l + offset2].xyz,
+                  R_GridXYZ(grid1, grid1.width * k + offset1, bsp_v1),
+                  R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v2),
                   0.1
                 )
               ) {
@@ -107842,20 +109682,20 @@
           }
           for (l = 0; l < grid2.width - 1; l++) {
             //
-            v1 = grid1.verts[k + offset1].xyz
-            v2 = grid2.verts[l + offset2].xyz
+            v1 = R_GridXYZ(grid1, k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[k + 2 + offset1].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid1, k + 2 + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[l + offset2].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid2, l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -107875,7 +109715,7 @@
               grid2,
               l + 1,
               row,
-              grid1.verts[k + 1 + offset1].xyz,
+              R_GridXYZ(grid1, k + 1 + offset1, bsp_point),
               grid1.widthLodError[k + 1]
             )
             grid2.lodStitched = false
@@ -107894,20 +109734,20 @@
           }
           for (l = 0; l < grid2.height - 1; l++) {
             //
-            v1 = grid1.verts[k + offset1].xyz
-            v2 = grid2.verts[grid2.width * l + offset2].xyz
+            v1 = R_GridXYZ(grid1, k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[k + 2 + offset1].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid1, k + 2 + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[grid2.width * l + offset2].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -107927,7 +109767,7 @@
               grid2,
               l + 1,
               column,
-              grid1.verts[k + 1 + offset1].xyz,
+              R_GridXYZ(grid1, k + 1 + offset1, bsp_point),
               grid1.widthLodError[k + 1]
             )
             grid2.lodStitched = false
@@ -107959,20 +109799,20 @@
           }
           for (l = 0; l < grid2.width - 1; l++) {
             //
-            v1 = grid1.verts[grid1.width * k + offset1].xyz
-            v2 = grid2.verts[l + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[grid1.width * (k + 2) + offset1].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * (k + 2) + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[l + offset2].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid2, l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -107992,7 +109832,7 @@
               grid2,
               l + 1,
               row,
-              grid1.verts[grid1.width * (k + 1) + offset1].xyz,
+              R_GridXYZ(grid1, grid1.width * (k + 1) + offset1, bsp_point),
               grid1.heightLodError[k + 1]
             )
             grid2.lodStitched = false
@@ -108011,20 +109851,20 @@
           }
           for (l = 0; l < grid2.height - 1; l++) {
             //
-            v1 = grid1.verts[grid1.width * k + offset1].xyz
-            v2 = grid2.verts[grid2.width * l + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[grid1.width * (k + 2) + offset1].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * (k + 2) + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[grid2.width * l + offset2].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -108044,7 +109884,7 @@
               grid2,
               l + 1,
               column,
-              grid1.verts[grid1.width * (k + 1) + offset1].xyz,
+              R_GridXYZ(grid1, grid1.width * (k + 1) + offset1, bsp_point),
               grid1.heightLodError[k + 1]
             )
             grid2.lodStitched = false
@@ -108079,20 +109919,20 @@
           }
           for (l = 0; l < grid2.width - 1; l++) {
             //
-            v1 = grid1.verts[k + offset1].xyz
-            v2 = grid2.verts[l + offset2].xyz
+            v1 = R_GridXYZ(grid1, k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[k - 2 + offset1].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid1, k - 2 + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[l + offset2].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid2, l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -108112,7 +109952,7 @@
               grid2,
               l + 1,
               row,
-              grid1.verts[k - 1 + offset1].xyz,
+              R_GridXYZ(grid1, k - 1 + offset1, bsp_point),
               loderror
             )
             grid2.lodStitched = false
@@ -108131,20 +109971,20 @@
           }
           for (l = 0; l < grid2.height - 1; l++) {
             //
-            v1 = grid1.verts[k + offset1].xyz
-            v2 = grid2.verts[grid2.width * l + offset2].xyz
+            v1 = R_GridXYZ(grid1, k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[k - 2 + offset1].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid1, k - 2 + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[grid2.width * l + offset2].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -108164,7 +110004,7 @@
               grid2,
               l + 1,
               column,
-              grid1.verts[k - 1 + offset1].xyz,
+              R_GridXYZ(grid1, k - 1 + offset1, bsp_point),
               loderror
             )
             if (!grid2) {
@@ -108202,20 +110042,20 @@
           }
           for (l = 0; l < grid2.width - 1; l++) {
             //
-            v1 = grid1.verts[grid1.width * k + offset1].xyz
-            v2 = grid2.verts[l + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[grid1.width * (k - 2) + offset1].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * (k - 2) + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[l + offset2].xyz
-            v2 = grid2.verts[l + 1 + offset2].xyz
+            v1 = R_GridXYZ(grid2, l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, l + 1 + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -108235,7 +110075,7 @@
               grid2,
               l + 1,
               row,
-              grid1.verts[grid1.width * (k - 1) + offset1].xyz,
+              R_GridXYZ(grid1, grid1.width * (k - 1) + offset1, bsp_point),
               loderror
             )
             grid2.lodStitched = false
@@ -108254,20 +110094,20 @@
           }
           for (l = 0; l < grid2.height - 1; l++) {
             //
-            v1 = grid1.verts[grid1.width * k + offset1].xyz
-            v2 = grid2.verts[grid2.width * l + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * k + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
 
-            v1 = grid1.verts[grid1.width * (k - 2) + offset1].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid1, grid1.width * (k - 2) + offset1, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (R_PointsApart(v1, v2, 0.1)) {
               continue
             }
             //
-            v1 = grid2.verts[grid2.width * l + offset2].xyz
-            v2 = grid2.verts[grid2.width * (l + 1) + offset2].xyz
+            v1 = R_GridXYZ(grid2, grid2.width * l + offset2, bsp_v1)
+            v2 = R_GridXYZ(grid2, grid2.width * (l + 1) + offset2, bsp_v2)
             if (
               Math.abs(v1[0] - v2[0]) < 0.01 &&
               Math.abs(v1[1] - v2[1]) < 0.01 &&
@@ -108287,7 +110127,7 @@
               grid2,
               l + 1,
               column,
-              grid1.verts[grid1.width * (k - 1) + offset1].xyz,
+              R_GridXYZ(grid1, grid1.width * (k - 1) + offset1, bsp_point),
               loderror
             )
             grid2.lodStitched = false
@@ -108415,6 +110255,10 @@
     var out
     var count
     var i
+    var inOfs
+    var n
+    var numPoints
+    var numIndexes
 
     R_LoadSurfaces_num.faces = 0
     R_LoadSurfaces_num.meshes = 0
@@ -108433,6 +110277,31 @@
     if (indexLump.filelen % 4) {
       ri.Error(ERR_DROP, "LoadMap: funny lump size in " + s_worldData.name)
     }
+
+    // JS: one array for the points and one for the indexes of all the faces
+    // (see srfSurfaceFace_t), of the sizes ParseFace uses
+    numPoints = 0
+    numIndexes = 0
+    for (i = 0; i < count; i++) {
+      inOfs = surfs.fileofs + i * 104
+      if (bsp_fileView.getInt32(inOfs + 8, true) === MST_PLANAR) {
+        n = bsp_fileView.getInt32(inOfs + 16, true)
+        if (n > MAX_FACE_POINTS) {
+          n = MAX_FACE_POINTS
+        }
+        if (n > 0) {
+          numPoints = numPoints + n
+        }
+        n = bsp_fileView.getInt32(inOfs + 24, true)
+        if (n > 0) {
+          numIndexes = numIndexes + n
+        }
+      }
+    }
+    bsp_facePoints = new Float32Array(numPoints * VERTEXSIZE)
+    bsp_faceIndexes = new Int32Array(numIndexes)
+    bsp_facePointsUsed = 0
+    bsp_faceIndexesUsed = 0
 
     out = []
     for (i = 0; i < count; i++) {
@@ -109251,6 +111120,12 @@
         bsp_fileView = null
         r_worldLumps = null
         r_worldBuffer = null
+        // JS: the ctrl array of tr_curve.js (4,225 drawVert_t, about 1 MB) is
+        // used only while a world loads: it is made again for the next one
+        curve_ctrl = null
+        // JS: the faces keep their arrays
+        bsp_facePoints = null
+        bsp_faceIndexes = null
         return false
     }
     r_worldPart = r_worldPart + 1
@@ -109576,9 +111451,13 @@
   R_RecursiveWorldNode
   ================
   */
-  // JS: planeBits and dlightBits are unsigned in C; only their bits are used
+  // JS: planeBits and dlightBits are unsigned in C; only their bits are used.
+  // The two ints of "unsigned int newDlights[2]" are the locals newDlights0
+  // and newDlights1: an array on every call was garbage of every frame, and the
+  // function calls itself while it needs them.
   function R_RecursiveWorldNode(node, planeBits, dlightBits) {
-    var newDlights = [0, 0]
+    var newDlights0
+    var newDlights1
     var r
     var i
     var dl
@@ -109646,8 +111525,8 @@
       // since we don't care about sort orders, just go positive to negative
 
       // determine which dlights are needed
-      newDlights[0] = 0
-      newDlights[1] = 0
+      newDlights0 = 0
+      newDlights1 = 0
       if (dlightBits) {
         for (i = 0; i < tr.refdef.num_dlights; i++) {
           if (dlightBits & (1 << i)) {
@@ -109655,21 +111534,21 @@
             dist = DotProduct(dl.origin, node.plane.normal) - node.plane.dist
 
             if (dist > -dl.radius) {
-              newDlights[0] = newDlights[0] | (1 << i)
+              newDlights0 = newDlights0 | (1 << i)
             }
             if (dist < dl.radius) {
-              newDlights[1] = newDlights[1] | (1 << i)
+              newDlights1 = newDlights1 | (1 << i)
             }
           }
         }
       }
 
       // recurse down the children, front side first
-      R_RecursiveWorldNode(node.children[0], planeBits, newDlights[0])
+      R_RecursiveWorldNode(node.children[0], planeBits, newDlights0)
 
       // tail recurse
       node = node.children[1]
-      dlightBits = newDlights[1]
+      dlightBits = newDlights1
     } while (1)
 
     // leaf node, so add mark surfaces
@@ -109940,6 +111819,34 @@
   // point at this for their sorting surface
   var entitySurface = { surfaceType: SF_ENTITY }
 
+  // JS: the arrays C keeps on the stack in R_CullLocalBox,
+  // R_CullLocalPointAndRadius, R_RotateForEntity, R_RotateForViewer,
+  // R_SetFarClip and R_SetupFrustum are made once, as none of them calls itself
+  // or keeps them: a new array on every call was garbage of every frame. Each
+  // function writes them before it reads them.
+  var R_CullLocalBox_transformed = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+  var R_CullLocalBox_dists = [0, 0, 0, 0, 0, 0, 0, 0]
+  var R_CullLocalBox_v = [0, 0, 0]
+  var R_CullLocalPointAndRadius_transformed = [0, 0, 0]
+  var R_RotateForEntity_glMatrix = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  var R_RotateForEntity_delta = [0, 0, 0]
+  var R_RotateForViewer_viewerMatrix = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  ]
+  var R_RotateForViewer_origin = [0, 0, 0]
+  var R_SetFarClip_v = [0, 0, 0]
+  var R_SetFarClip_vecTo = [0, 0, 0]
+  var R_SetupFrustum_ofsorigin = [0, 0, 0]
+
   /*
   =================
   R_CullLocalBox
@@ -109950,18 +111857,9 @@
   function R_CullLocalBox(bounds) {
     var i
     var j
-    var transformed = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
-    var dists = [0, 0, 0, 0, 0, 0, 0, 0]
-    var v = [0, 0, 0]
+    var transformed = R_CullLocalBox_transformed
+    var dists = R_CullLocalBox_dists
+    var v = R_CullLocalBox_v
     var frust
     var anyBack
     var front
@@ -110019,7 +111917,7 @@
    ** R_CullLocalPointAndRadius
    */
   function R_CullLocalPointAndRadius(pt, radius) {
-    var transformed = [0, 0, 0]
+    var transformed = R_CullLocalPointAndRadius_transformed
 
     R_LocalPointToWorld(pt, transformed)
 
@@ -110192,8 +112090,8 @@
   =================
   */
   function R_RotateForEntity(ent, viewParms, or) {
-    var glMatrix = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    var delta = [0, 0, 0]
+    var glMatrix = R_RotateForEntity_glMatrix
+    var delta = R_RotateForEntity_delta
     var axisLength
 
     if (ent.e.reType !== RT_MODEL) {
@@ -110258,8 +112156,8 @@
   =================
   */
   function R_RotateForViewer() {
-    var viewerMatrix = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    var origin = [0, 0, 0]
+    var viewerMatrix = R_RotateForViewer_viewerMatrix
+    var origin = R_RotateForViewer_origin
 
     orientationr_clear(tr.or)
     tr.or.axis[0][0] = 1
@@ -110312,8 +112210,8 @@
   function R_SetFarClip() {
     var farthestCornerDistance = 0
     var i
-    var v = [0, 0, 0]
-    var vecTo = [0, 0, 0]
+    var v = R_SetFarClip_v
+    var vecTo = R_SetFarClip_vecTo
     var distance
 
     // if not rendering the world (icons, menus, etc)
@@ -110366,7 +112264,7 @@
   =================
   */
   function R_SetupFrustum(dest, xmin, xmax, ymax, zProj, stereoSep) {
-    var ofsorigin = [0, 0, 0]
+    var ofsorigin = R_SetupFrustum_ofsorigin
     var oppleg
     var adjleg
     var length
@@ -110562,6 +112460,20 @@
   R_PlaneForSurface
   =============
   */
+  // JS: the xyz of the vertex i of the triangle soup tri, copied into out
+  function R_TriXYZ(tri, i, out) {
+    var o = i * DV_SIZE
+
+    out[0] = tri.verts[o]
+    out[1] = tri.verts[o + 1]
+    out[2] = tri.verts[o + 2]
+    return out
+  }
+
+  var R_PlaneForSurface_v1 = [0, 0, 0]
+  var R_PlaneForSurface_v2 = [0, 0, 0]
+  var R_PlaneForSurface_v3 = [0, 0, 0]
+
   function R_PlaneForSurface(surfType, plane) {
     var tri
     var poly
@@ -110581,10 +112493,12 @@
         return
       case SF_TRIANGLES:
         tri = surfType
-        v1 = tri.verts[tri.indexes[0]]
-        v2 = tri.verts[tri.indexes[1]]
-        v3 = tri.verts[tri.indexes[2]]
-        PlaneFromPoints(plane4, v1.xyz, v2.xyz, v3.xyz)
+        // JS: the xyz of the vertexes, copied out of the packed vertexes (see
+        // srfTriangles_t)
+        v1 = R_TriXYZ(tri, tri.indexes[0], R_PlaneForSurface_v1)
+        v2 = R_TriXYZ(tri, tri.indexes[1], R_PlaneForSurface_v2)
+        v3 = R_TriXYZ(tri, tri.indexes[2], R_PlaneForSurface_v3)
+        PlaneFromPoints(plane4, v1, v2, v3)
         VectorCopy(plane4, plane.normal)
         plane.dist = plane4[3]
         return
@@ -111084,20 +112998,19 @@
   Radix sort with 4 byte size buckets
   ===============
   */
-  var R_RadixSort_scratch = null // was "static drawSurf_t scratch[ MAX_DRAWSURFS ]" in R_RadixSort in C
+  var R_RadixSort_scratch = [] // was "static drawSurf_t scratch[ MAX_DRAWSURFS ]" in R_RadixSort in C
 
-  // JS: sorts source[first] to source[first + size - 1]
+  // JS: sorts source[first] to source[first + size - 1]. The scratch grows to
+  // the largest size sorted (at most MAX_DRAWSURFS, the size of C): each pass
+  // of R_Radix writes all of dest[0] to dest[size - 1] before the next pass
+  // reads them, so what the scratch held before never matters.
   function R_RadixSort(source, first, size) {
-    var i
     var scratch
 
-    if (!R_RadixSort_scratch) {
-      R_RadixSort_scratch = []
-      for (i = 0; i < MAX_DRAWSURFS; i++) {
-        R_RadixSort_scratch.push(new drawSurf_t())
-      }
-    }
     scratch = R_RadixSort_scratch
+    while (scratch.length < size) {
+      scratch.push(new drawSurf_t())
+    }
     // Q3_LITTLE_ENDIAN
     R_Radix(0, size, source, first, scratch, 0)
     R_Radix(1, size, scratch, 0, source, first)
@@ -111114,19 +113027,27 @@
   */
   function R_AddDrawSurf(surface, shader, fogIndex, dlightMap) {
     var index
+    var drawSurfs = tr.refdef.drawSurfs
+    var drawSurf
 
     // instead of checking for overflow, we just mask the index
     // so it wraps around
     index = tr.refdef.numDrawSurfs & DRAWSURF_MASK
+    // JS: the drawsurfs are made when first used (see backEndData_t);
+    // drawSurf is the tr.refdef.drawSurfs[index] of C
+    while (drawSurfs.length <= index) {
+      drawSurfs.push(new drawSurf_t())
+    }
+    drawSurf = drawSurfs[index]
     // the sort data is packed into a single 32 bit value so it can be
     // compared quickly during the qsorting process
-    tr.refdef.drawSurfs[index].sort =
+    drawSurf.sort =
       ((shader.sortedIndex << QSORT_SHADERNUM_SHIFT) |
         tr.shiftedEntityNum |
         (fogIndex << QSORT_FOGNUM_SHIFT) |
         dlightMap) >>>
       0
-    tr.refdef.drawSurfs[index].surface = surface
+    drawSurf.surface = surface
     tr.refdef.numDrawSurfs = tr.refdef.numDrawSurfs + 1
   }
 
@@ -111151,12 +113072,16 @@
   */
   // JS: the drawsurfs are drawSurfs[firstDrawSurf] to
   // drawSurfs[firstDrawSurf + numDrawSurfs - 1] (C gets a pointer to the first).
-  // ds receives what R_DecomposeSort writes to the locals of C.
+  // ds receives what R_DecomposeSort writes to the locals of C. It is made
+  // once: a mirror view calls R_SortDrawSurfs again from R_MirrorViewBySurface,
+  // but ds is read only right after R_DecomposeSort fills it, before that call.
+  var R_SortDrawSurfs_ds = new decomposedSort_t()
+
   function R_SortDrawSurfs(drawSurfs, firstDrawSurf, numDrawSurfs) {
     var shader
     var entityNum
     var i
-    var ds = new decomposedSort_t()
+    var ds = R_SortDrawSurfs_ds
 
     // it is possible for some views to not have any surfaces
     if (numDrawSurfs < 1) {
@@ -111534,6 +113459,20 @@
   =============================================================================
   */
 
+  // JS: the arrays C keeps on the stack in R_SetupEntityLightingGrid and
+  // R_SetupEntityLighting are made once, as neither function calls itself or
+  // keeps them: a new array on every call was garbage of every frame. Each
+  // function writes them before it reads them.
+  var R_SetupEntityLightingGrid_lightOrigin = [0, 0, 0]
+  var R_SetupEntityLightingGrid_pos = [0, 0, 0]
+  var R_SetupEntityLightingGrid_frac = [0, 0, 0]
+  var R_SetupEntityLightingGrid_gridStep = [0, 0, 0]
+  var R_SetupEntityLightingGrid_direction = [0, 0, 0]
+  var R_SetupEntityLightingGrid_normal = [0, 0, 0]
+  var R_SetupEntityLighting_dir = [0, 0, 0]
+  var R_SetupEntityLighting_lightDir = [0, 0, 0]
+  var R_SetupEntityLighting_lightOrigin = [0, 0, 0]
+
   /*
   =================
   R_SetupEntityLightingGrid
@@ -111541,21 +113480,21 @@
   =================
   */
   function R_SetupEntityLightingGrid(ent) {
-    var lightOrigin = [0, 0, 0]
-    var pos = [0, 0, 0]
+    var lightOrigin = R_SetupEntityLightingGrid_lightOrigin
+    var pos = R_SetupEntityLightingGrid_pos
     var i
     var j
     var gridData
-    var frac = [0, 0, 0]
-    var gridStep = [0, 0, 0]
-    var direction = [0, 0, 0]
+    var frac = R_SetupEntityLightingGrid_frac
+    var gridStep = R_SetupEntityLightingGrid_gridStep
+    var direction = R_SetupEntityLightingGrid_direction
     var totalFactor
     var v
     var factor
     var data
     var lat
     var lng
-    var normal = [0, 0, 0]
+    var normal = R_SetupEntityLightingGrid_normal
     var grid = tr.world.lightGridData // JS: data and gridData index it
 
     if (ent.e.renderfx & RF_LIGHTING_ORIGIN) {
@@ -111691,10 +113630,10 @@
     var i
     var dl
     var power
-    var dir = [0, 0, 0]
+    var dir = R_SetupEntityLighting_dir
     var d
-    var lightDir = [0, 0, 0]
-    var lightOrigin = [0, 0, 0]
+    var lightDir = R_SetupEntityLighting_lightDir
+    var lightOrigin = R_SetupEntityLighting_lightOrigin
 
     // lighting calculations
     if (ent.lightingCalculated) {
@@ -111843,6 +113782,26 @@
 
   var r_numpolyverts = 0
 
+  // JS: C points tr.refdef.entities, dlights and polys into the arrays of
+  // backEndData. Here RE_RenderScene gives them arrays that hold the objects of
+  // the scene from index 0 (R_FillSceneList): the arrays of backEndData
+  // themselves for the first scene of a frame, else the arrays of the
+  // sceneLists_t of the scene, one for each scene of a frame, made once and
+  // filled again in the next frames (a slice for each scene was garbage of
+  // every frame). The commands of a scene keep its arrays until the back end
+  // has run them (RE_EndFrame), then R_InitNextFrame starts again from the
+  // first sceneLists_t. They hold objects of r_sceneListsData only, and are
+  // made again when R_Init replaces backEndData.
+  function sceneLists_t() {
+    this.entities = [] // trRefEntity_t
+    this.dlights = [] // dlight_t
+    this.polys = [] // srfPoly_t
+  }
+
+  var r_sceneLists = []
+  var r_numSceneLists = 0
+  var r_sceneListsData = null // the backEndData of r_sceneLists
+
   /*
   ====================
   R_InitNextFrame
@@ -111851,8 +113810,8 @@
   */
   function R_InitNextFrame() {
     backEndData.commands.used = 0
-    // JS: the command objects of the list go too (C only resets "used")
-    backEndData.commands.cmds.length = 0
+    // JS: the list starts again (C only resets "used")
+    R_ClearCommandList(backEndData.commands)
 
     r_firstSceneDrawSurf = 0
 
@@ -111866,6 +113825,24 @@
     r_firstScenePoly = 0
 
     r_numpolyverts = 0
+
+    r_numSceneLists = 0
+  }
+
+  // JS: the array of a scene that starts at list[first]: list itself when
+  // first is 0 (C points to it too), else dest, with list[first] to
+  // list[first + count - 1] put in it from index 0. Nothing reads the array of
+  // a scene after its count.
+  function R_FillSceneList(dest, list, first, count) {
+    var i
+
+    if (first === 0) {
+      return list
+    }
+    for (i = 0; i < count; i++) {
+      dest[i] = list[first + i]
+    }
+    return dest
   }
 
   /*
@@ -111916,6 +113893,13 @@
 
   =====================
   */
+  // JS: the bounds of RE_AddPolyToScene, a local in C, made once: it is
+  // written before it is read, and RE_AddPolyToScene does not call itself
+  var RE_AddPolyToScene_bounds = [
+    [0, 0, 0],
+    [0, 0, 0],
+  ]
+
   // JS: verts is an array of numVerts * numPolys polyVert_t; the vertexes are
   // copied into backEndData.polyVerts from poly.firstVert
   function RE_AddPolyToScene(hShader, numVerts, verts, numPolys) {
@@ -111924,11 +113908,9 @@
     var j
     var fogIndex
     var fog
-    var bounds = [
-      [0, 0, 0],
-      [0, 0, 0],
-    ]
+    var bounds = RE_AddPolyToScene_bounds
     var pv
+    var end
 
     if (!tr.registered) {
       return
@@ -111961,6 +113943,18 @@
       poly.verts = backEndData.polyVerts
       poly.firstVert = r_numpolyverts
       pv = poly.verts
+
+      // JS: the vertexes are made when first used (see backEndData_t), up to
+      // max_polyverts: those of this poly, and at least three, since the fog
+      // test below reads the first one and R_PlaneForSurface the first three
+      // whatever numVerts is
+      end = r_numpolyverts + (numVerts > 3 ? numVerts : 3)
+      if (end > max_polyverts) {
+        end = max_polyverts
+      }
+      while (pv.length < end) {
+        pv.push(new polyVert_t())
+      }
 
       for (i = 0; i < numVerts; i++) {
         polyVert_copy(verts[numVerts * j + i], pv[poly.firstVert + i])
@@ -112022,6 +114016,9 @@
   var RE_AddRefEntityToScene_firstTime = true // was "static qboolean firstTime" in RE_AddRefEntityToScene in C
 
   function RE_AddRefEntityToScene(ent) {
+    var entities
+    var trEnt
+
     if (!tr.registered) {
       return
     }
@@ -112046,8 +114043,15 @@
       ri.Error(ERR_DROP, "RE_AddRefEntityToScene: bad reType " + ent.reType)
     }
 
-    refEntity_copy(ent, backEndData.entities[r_numentities].e)
-    backEndData.entities[r_numentities].lightingCalculated = false
+    // JS: the entities are made when first used (see backEndData_t); trEnt
+    // is the backEndData->entities[r_numentities] of C
+    entities = backEndData.entities
+    while (entities.length <= r_numentities) {
+      entities.push(new trRefEntity_t())
+    }
+    trEnt = entities[r_numentities]
+    refEntity_copy(ent, trEnt.e)
+    trEnt.lightingCalculated = false
 
     r_numentities = r_numentities + 1
   }
@@ -112107,6 +114111,9 @@
     RE_AddDynamicLightToScene(org, intensity, r, g, b, true)
   }
 
+  // JS: the "viewParms_t parms" of RE_RenderScene, made once
+  var RE_RenderScene_parms = new viewParms_t()
+
   /*
   @@@@@@@@@@@@@@@@@@@@@
   RE_RenderScene
@@ -112123,6 +114130,7 @@
     var startTime
     var areaDiff
     var i
+    var lists
 
     if (!tr.registered) {
       return
@@ -112183,19 +114191,41 @@
     tr.refdef.numDrawSurfs = r_firstSceneDrawSurf
     tr.refdef.drawSurfs = backEndData.drawSurfs
 
-    // JS: the arrays of the scene are slices of the arrays of backEndData
-    // (C points into them)
+    // JS: the arrays of the scene hold the objects of the arrays of
+    // backEndData from index 0 (C points into them), see sceneLists_t
+    if (r_sceneListsData !== backEndData) {
+      r_sceneLists = []
+      r_sceneListsData = backEndData
+    }
+    if (r_numSceneLists === r_sceneLists.length) {
+      r_sceneLists.push(new sceneLists_t())
+    }
+    lists = r_sceneLists[r_numSceneLists]
+    r_numSceneLists = r_numSceneLists + 1
+
     tr.refdef.num_entities = r_numentities - r_firstSceneEntity
-    tr.refdef.entities = backEndData.entities.slice(
+    tr.refdef.entities = R_FillSceneList(
+      lists.entities,
+      backEndData.entities,
       r_firstSceneEntity,
-      r_numentities
+      tr.refdef.num_entities
     )
 
     tr.refdef.num_dlights = r_numdlights - r_firstSceneDlight
-    tr.refdef.dlights = backEndData.dlights.slice(r_firstSceneDlight, r_numdlights)
+    tr.refdef.dlights = R_FillSceneList(
+      lists.dlights,
+      backEndData.dlights,
+      r_firstSceneDlight,
+      tr.refdef.num_dlights
+    )
 
     tr.refdef.numPolys = r_numpolys - r_firstScenePoly
-    tr.refdef.polys = backEndData.polys.slice(r_firstScenePoly, r_numpolys)
+    tr.refdef.polys = R_FillSceneList(
+      lists.polys,
+      backEndData.polys,
+      r_firstScenePoly,
+      tr.refdef.numPolys
+    )
 
     // turn off dynamic lighting globally by clearing all the
     // dlights if it needs to be disabled or if vertex lighting is enabled
@@ -112221,7 +114251,11 @@
     // The refdef takes 0-at-the-top y coordinates, so
     // convert to GL's 0-at-the-bottom space
     //
-    parms = new viewParms_t()
+    // JS: parms is made once (RE_RenderScene_parms) and cleared like the
+    // Com_Memset of C: a new viewParms_t for each scene was garbage of every
+    // frame. R_RenderView only copies it, and does not come back here.
+    parms = RE_RenderScene_parms
+    viewParms_clear(parms)
     parms.viewportX = tr.refdef.x
     parms.viewportY = glConfig.vidHeight - (tr.refdef.y + tr.refdef.height)
     parms.viewportWidth = tr.refdef.width
@@ -112282,13 +114316,30 @@
   var MARKER_OFFSET = 0 // 1
 
   // JS: the arrays C keeps on the stack in R_ChopPolyBehindPlane and
-  // R_MarkFragments are made once, as neither function calls itself
+  // R_MarkFragments are made once, as neither function calls itself. So are
+  // their other locals that would be a new object on every call (counts, and
+  // surfaces, mins, maxs, the vectors and the int pointers of R_MarkFragments):
+  // they were garbage of every frame. Each function writes them before it
+  // reads them. R_MarkFragmentsEnd empties R_MarkFragments_surfaces before
+  // R_MarkFragments returns, so that it keeps no surface of an old world. The
+  // arrays of numbers come from an array literal of their own, not the one of
+  // the arrays of vectors: V8 gives the arrays of a literal the kind of
+  // elements it last saw there, and a number stored in generic elements is a
+  // new heap object (see "Performance only" in PORTING.md)
   function R_MarksArray(count, vectors) {
-    var a = []
+    var a
     var i
 
+    if (vectors) {
+      a = []
+      for (i = 0; i < count; i++) {
+        a.push([0, 0, 0])
+      }
+      return a
+    }
+    a = []
     for (i = 0; i < count; i++) {
-      a.push(vectors ? [0, 0, 0] : 0)
+      a.push(0)
     }
     return a
   }
@@ -112301,6 +114352,17 @@
     R_MarksArray(marks_MAX_VERTS_ON_POLY, true),
     R_MarksArray(marks_MAX_VERTS_ON_POLY, true),
   ]
+  var R_ChopPolyBehindPlane_counts = [0, 0, 0]
+  var R_MarkFragments_numsurfaces = [0]
+  var R_MarkFragments_surfaces = []
+  var R_MarkFragments_mins = [0, 0, 0]
+  var R_MarkFragments_maxs = [0, 0, 0]
+  var R_MarkFragments_returned = { returnedPoints: 0, returnedFragments: 0 }
+  var R_MarkFragments_normal = [0, 0, 0]
+  var R_MarkFragments_projectionDir = [0, 0, 0]
+  var R_MarkFragments_v1 = [0, 0, 0]
+  var R_MarkFragments_v2 = [0, 0, 0]
+  var R_MarkFragments_temp = [0, 0, 0]
 
   /*
   =============
@@ -112322,7 +114384,7 @@
   ) {
     var dists = R_ChopPolyBehindPlane_dists
     var sides = R_ChopPolyBehindPlane_sides
-    var counts = [0, 0, 0]
+    var counts = R_ChopPolyBehindPlane_counts
     var dot
     var i
     var j
@@ -112577,6 +114639,10 @@
   */
   // JS: points and pointBuffer are arrays of vec3_t, fragmentBuffer an array
   // of markFragment_t (tr_public.js)
+  // JS: the normal of a vertex of a grid or of a triangle soup, copied out of
+  // their packed vertexes
+  var R_MarkFragments_dvn = [0, 0, 0]
+
   function R_MarkFragments(
     numPoints,
     points,
@@ -112586,30 +114652,29 @@
     maxFragments,
     fragmentBuffer
   ) {
-    var numsurfaces = [0] // JS: &numsurfaces of C
+    var numsurfaces = R_MarkFragments_numsurfaces // JS: &numsurfaces of C
     var numPlanes
     var i
     var j
     var k
     var m
     var n
-    var surfaces = []
-    var mins = [0, 0, 0]
-    var maxs = [0, 0, 0]
-    var returned = { returnedPoints: 0, returnedFragments: 0 }
+    var surfaces = R_MarkFragments_surfaces
+    var mins = R_MarkFragments_mins
+    var maxs = R_MarkFragments_maxs
+    var returned = R_MarkFragments_returned
     var normals = R_MarkFragments_normals
     var dists = R_MarkFragments_dists
     var clipPoints = R_MarkFragments_clipPoints
     var numClipPoints
-    var v
     var cv
-    var dv
     var dvi
-    var normal = [0, 0, 0]
-    var projectionDir = [0, 0, 0]
-    var v1 = [0, 0, 0]
-    var v2 = [0, 0, 0]
-    var temp = [0, 0, 0]
+    var dvn = R_MarkFragments_dvn
+    var normal = R_MarkFragments_normal
+    var projectionDir = R_MarkFragments_projectionDir
+    var v1 = R_MarkFragments_v1
+    var v2 = R_MarkFragments_v2
+    var temp = R_MarkFragments_temp
     var surf
     var o
 
@@ -112697,28 +114762,30 @@
 
             numClipPoints = 3
 
-            dvi = m * cv.width + n // JS: dv[k] of C is cv.verts[dvi + k]
-            dv = cv.verts
+            // JS: dv[k] of C is the vertex dvi + k of the packed vertexes of
+            // the grid (see srfGridMesh_t), copied out by R_GridXYZ and
+            // R_GridNormal
+            dvi = m * cv.width + n
 
-            VectorCopy(dv[dvi].xyz, clipPoints[0][0])
+            R_GridXYZ(cv, dvi, clipPoints[0][0])
             VectorMA(
               clipPoints[0][0],
               MARKER_OFFSET,
-              dv[dvi].normal,
+              R_GridNormal(cv, dvi, dvn),
               clipPoints[0][0]
             )
-            VectorCopy(dv[dvi + cv.width].xyz, clipPoints[0][1])
+            R_GridXYZ(cv, dvi + cv.width, clipPoints[0][1])
             VectorMA(
               clipPoints[0][1],
               MARKER_OFFSET,
-              dv[dvi + cv.width].normal,
+              R_GridNormal(cv, dvi + cv.width, dvn),
               clipPoints[0][1]
             )
-            VectorCopy(dv[dvi + 1].xyz, clipPoints[0][2])
+            R_GridXYZ(cv, dvi + 1, clipPoints[0][2])
             VectorMA(
               clipPoints[0][2],
               MARKER_OFFSET,
-              dv[dvi + 1].normal,
+              R_GridNormal(cv, dvi + 1, dvn),
               clipPoints[0][2]
             )
             // check the normal of this triangle
@@ -112744,29 +114811,29 @@
               )
 
               if (returned.returnedFragments === maxFragments) {
-                return returned.returnedFragments // not enough space for more fragments
+                return R_MarkFragmentsEnd(numsurfaces[0]) // not enough space for more fragments
               }
             }
 
-            VectorCopy(dv[dvi + 1].xyz, clipPoints[0][0])
+            R_GridXYZ(cv, dvi + 1, clipPoints[0][0])
             VectorMA(
               clipPoints[0][0],
               MARKER_OFFSET,
-              dv[dvi + 1].normal,
+              R_GridNormal(cv, dvi + 1, dvn),
               clipPoints[0][0]
             )
-            VectorCopy(dv[dvi + cv.width].xyz, clipPoints[0][1])
+            R_GridXYZ(cv, dvi + cv.width, clipPoints[0][1])
             VectorMA(
               clipPoints[0][1],
               MARKER_OFFSET,
-              dv[dvi + cv.width].normal,
+              R_GridNormal(cv, dvi + cv.width, dvn),
               clipPoints[0][1]
             )
-            VectorCopy(dv[dvi + cv.width + 1].xyz, clipPoints[0][2])
+            R_GridXYZ(cv, dvi + cv.width + 1, clipPoints[0][2])
             VectorMA(
               clipPoints[0][2],
               MARKER_OFFSET,
-              dv[dvi + cv.width + 1].normal,
+              R_GridNormal(cv, dvi + cv.width + 1, dvn),
               clipPoints[0][2]
             )
             // check the normal of this triangle
@@ -112792,7 +114859,7 @@
               )
 
               if (returned.returnedFragments === maxFragments) {
-                return returned.returnedFragments // not enough space for more fragments
+                return R_MarkFragmentsEnd(numsurfaces[0]) // not enough space for more fragments
               }
             }
           }
@@ -112831,7 +114898,7 @@
             maxs
           )
           if (returned.returnedFragments === maxFragments) {
-            return returned.returnedFragments // not enough space for more fragments
+            return R_MarkFragmentsEnd(numsurfaces[0]) // not enough space for more fragments
           }
         }
       } else if (
@@ -112842,13 +114909,16 @@
 
         for (k = 0; k < surf.numIndexes; k = k + 3) {
           for (j = 0; j < 3; j++) {
-            v = surf.verts[surf.indexes[k + j]].xyz
-            VectorMA(
-              v,
-              MARKER_OFFSET,
-              surf.verts[surf.indexes[k + j]].normal,
-              clipPoints[0][j]
-            )
+            // JS: temp and dvn get the xyz and the normal of the vertex, from
+            // the packed vertexes (C points v into surf->verts)
+            o = surf.indexes[k + j] * DV_SIZE
+            temp[0] = surf.verts[o]
+            temp[1] = surf.verts[o + 1]
+            temp[2] = surf.verts[o + 2]
+            dvn[0] = surf.verts[o + DV_NORMAL]
+            dvn[1] = surf.verts[o + DV_NORMAL + 1]
+            dvn[2] = surf.verts[o + DV_NORMAL + 2]
+            VectorMA(temp, MARKER_OFFSET, dvn, clipPoints[0][j])
           }
 
           // add the fragments of this face
@@ -112867,12 +114937,23 @@
             maxs
           )
           if (returned.returnedFragments === maxFragments) {
-            return returned.returnedFragments // not enough space for more fragments
+            return R_MarkFragmentsEnd(numsurfaces[0]) // not enough space for more fragments
           }
         }
       }
     }
-    return returned.returnedFragments
+    return R_MarkFragmentsEnd(numsurfaces[0])
+  }
+
+  // JS: "return returnedFragments" of R_MarkFragments, which first drops the
+  // surfaces R_BoxSurfaces_r put in R_MarkFragments_surfaces (made once)
+  function R_MarkFragmentsEnd(numsurfaces) {
+    var i
+
+    for (i = 0; i < numsurfaces; i++) {
+      R_MarkFragments_surfaces[i] = null
+    }
+    return R_MarkFragments_returned.returnedFragments
   }
 
   //### renderer/tr_shade_calc.js ###############################################
@@ -113012,9 +115093,12 @@
 
   ========================
   */
+  // JS: the local vectors of C are made once, not on every call
+  var RB_CalcDeformVertexes_offset = [0, 0, 0]
+
   function RB_CalcDeformVertexes(ds) {
     var i
-    var offset = [0, 0, 0]
+    var offset = RB_CalcDeformVertexes_offset
     var scale
     var xyz = tess.xyz // JS: vertex i at i * 4
     var normal = tess.normal
@@ -113153,12 +115237,15 @@
   A deformation that can move an entire surface along a wave path
   ======================
   */
+  // JS: the local vectors of C are made once, not on every call
+  var RB_CalcMoveVertexes_offset = [0, 0, 0]
+
   function RB_CalcMoveVertexes(ds) {
     var i
     var xyz
     var table
     var scale
-    var offset = [0, 0, 0]
+    var offset = RB_CalcMoveVertexes_offset
     var o
 
     table = TableForFunc(ds.deformationWave.func)
@@ -113300,20 +115387,30 @@
   quads, rebuild them as forward facing sprites
   =====================
   */
+  // JS: the local vectors of C are made once, not on every call
+  var AutospriteDeform_xyz = [0, 0, 0]
+  var AutospriteDeform_mid = [0, 0, 0]
+  var AutospriteDeform_delta = [0, 0, 0]
+  var AutospriteDeform_left = [0, 0, 0]
+  var AutospriteDeform_up = [0, 0, 0]
+  var AutospriteDeform_leftDir = [0, 0, 0]
+  var AutospriteDeform_upDir = [0, 0, 0]
+  var AutospriteDeform_color = [0, 0, 0, 0]
+
   function AutospriteDeform() {
     var i
     var oldVerts
-    var xyz = [0, 0, 0] // JS: the first vertex of the quad
-    var mid = [0, 0, 0]
-    var delta = [0, 0, 0]
+    var xyz = AutospriteDeform_xyz // JS: the first vertex of the quad
+    var mid = AutospriteDeform_mid
+    var delta = AutospriteDeform_delta
     var radius
-    var left = [0, 0, 0]
-    var up = [0, 0, 0]
-    var leftDir = [0, 0, 0]
-    var upDir = [0, 0, 0]
+    var left = AutospriteDeform_left
+    var up = AutospriteDeform_up
+    var leftDir = AutospriteDeform_leftDir
+    var upDir = AutospriteDeform_upDir
     var axisLength
     var x = tess.xyz // JS: the vertexes of the quad start at x[i * 4]
-    var color = [0, 0, 0, 0] // JS: the bytes of tess.vertexColors[i]
+    var color = AutospriteDeform_color // JS: the bytes of tess.vertexColors[i]
 
     if (tess.numVertexes & 3) {
       ri.Printf(
@@ -113802,17 +115899,29 @@
   doesn't fit our shader data.
   ========================
   */
+  // JS: the local vectors of C are made once, not on every call
+  var RB_CalcFogTexCoords_v = [0, 0, 0]
+  var RB_CalcFogTexCoords_local = [0, 0, 0]
+  var RB_CalcFogTexCoords_fogDistanceVector = [0, 0, 0, 0]
+  var RB_CalcFogTexCoords_fogDepthVector = [0, 0, 0, 0]
+
   function RB_CalcFogTexCoords(st) {
     var i
-    var v = [0, 0, 0] // JS: a vertex of tess.xyz
+    var v = RB_CalcFogTexCoords_v // JS: a vertex of tess.xyz
     var s
     var t
     var eyeT
     var eyeOutside
     var fog
-    var local = [0, 0, 0]
-    var fogDistanceVector = [0, 0, 0, 0]
-    var fogDepthVector = [0, 0, 0, 0]
+    var local = RB_CalcFogTexCoords_local
+    var fogDistanceVector = RB_CalcFogTexCoords_fogDistanceVector
+    var fogDepthVector = RB_CalcFogTexCoords_fogDepthVector
+
+    // JS: the initializer of C (fogDepthVector stays 0 without a fog surface)
+    fogDepthVector[0] = 0
+    fogDepthVector[1] = 0
+    fogDepthVector[2] = 0
+    fogDepthVector[3] = 0
 
     fog = tr.world.fogs[tess.fogNum]
 
@@ -113894,13 +116003,20 @@
   /*
    ** RB_CalcEnvironmentTexCoords
    */
+  // JS: the local vectors of C are made once, not on every call
+  var RB_CalcEnvironmentTexCoords_v = [0, 0, 0]
+  var RB_CalcEnvironmentTexCoords_normal = [0, 0, 0]
+  var RB_CalcEnvironmentTexCoords_viewer = [0, 0, 0]
+  var RB_CalcEnvironmentTexCoords_reflected = [0, 0, 0]
+
   function RB_CalcEnvironmentTexCoords(st) {
     var i
-    var v = [0, 0, 0] // JS: the vertex and normal of tess
-    var normal = [0, 0, 0]
-    var viewer = [0, 0, 0]
-    var reflected = [0, 0, 0]
+    var v = RB_CalcEnvironmentTexCoords_v // JS: the vertex and normal of tess
+    var normal = RB_CalcEnvironmentTexCoords_normal
+    var viewer = RB_CalcEnvironmentTexCoords_viewer
+    var reflected = RB_CalcEnvironmentTexCoords_reflected
     var d
+    var ilength
 
     for (i = 0; i < tess.numVertexes; i++) {
       v[0] = tess.xyz[i * 4]
@@ -113910,10 +116026,20 @@
       normal[1] = tess.normal[i * 4 + 1]
       normal[2] = tess.normal[i * 4 + 2]
 
-      VectorSubtract(backEnd.or.viewOrigin, v, viewer)
-      VectorNormalizeFast(viewer)
+      // JS: VectorSubtract, VectorNormalizeFast and DotProduct written out,
+      // as the C preprocessor expands them (the inline function too): a
+      // call that V8 does not inline makes a number object for each vertex
+      viewer[0] = backEnd.or.viewOrigin[0] - v[0]
+      viewer[1] = backEnd.or.viewOrigin[1] - v[1]
+      viewer[2] = backEnd.or.viewOrigin[2] - v[2]
+      ilength = Q_rsqrt(
+        viewer[0] * viewer[0] + viewer[1] * viewer[1] + viewer[2] * viewer[2]
+      )
+      viewer[0] = viewer[0] * ilength
+      viewer[1] = viewer[1] * ilength
+      viewer[2] = viewer[2] * ilength
 
-      d = DotProduct(normal, viewer)
+      d = normal[0] * viewer[0] + normal[1] * viewer[1] + normal[2] * viewer[2]
 
       reflected[0] = normal[0] * 2 * d - viewer[0]
       reflected[1] = normal[1] * 2 * d - viewer[1]
@@ -114044,16 +116170,23 @@
   var shadecalc_lightOrigin = [-960, 1980, 96] // FIXME: track dynamically
   // was "vec3_t lightOrigin" in C (tr_light.js has locals of that name)
 
+  // JS: the local vectors of C are made once, not on every call
+  var RB_CalcSpecularAlpha_v = [0, 0, 0]
+  var RB_CalcSpecularAlpha_normal = [0, 0, 0]
+  var RB_CalcSpecularAlpha_viewer = [0, 0, 0]
+  var RB_CalcSpecularAlpha_reflected = [0, 0, 0]
+  var RB_CalcSpecularAlpha_lightDir = [0, 0, 0]
+
   function RB_CalcSpecularAlpha(alphas) {
     var i
-    var v = [0, 0, 0] // JS: the vertex and normal of tess
-    var normal = [0, 0, 0]
-    var viewer = [0, 0, 0]
-    var reflected = [0, 0, 0]
+    var v = RB_CalcSpecularAlpha_v // JS: the vertex and normal of tess
+    var normal = RB_CalcSpecularAlpha_normal
+    var viewer = RB_CalcSpecularAlpha_viewer
+    var reflected = RB_CalcSpecularAlpha_reflected
     var l
     var d
     var b
-    var lightDir = [0, 0, 0]
+    var lightDir = RB_CalcSpecularAlpha_lightDir
     var numVertexes
     var ilength
 
@@ -114066,12 +116199,23 @@
       normal[1] = tess.normal[i * 4 + 1]
       normal[2] = tess.normal[i * 4 + 2]
 
-      VectorSubtract(shadecalc_lightOrigin, v, lightDir)
+      // JS: VectorSubtract, VectorNormalizeFast and DotProduct written out,
+      // as in RB_CalcEnvironmentTexCoords
+      lightDir[0] = shadecalc_lightOrigin[0] - v[0]
+      lightDir[1] = shadecalc_lightOrigin[1] - v[1]
+      lightDir[2] = shadecalc_lightOrigin[2] - v[2]
       // ilength = Q_rsqrt( DotProduct( lightDir, lightDir ) );
-      VectorNormalizeFast(lightDir)
+      ilength = Q_rsqrt(
+        lightDir[0] * lightDir[0] +
+          lightDir[1] * lightDir[1] +
+          lightDir[2] * lightDir[2]
+      )
+      lightDir[0] = lightDir[0] * ilength
+      lightDir[1] = lightDir[1] * ilength
+      lightDir[2] = lightDir[2] * ilength
 
       // calculate the specular color
-      d = DotProduct(normal, lightDir)
+      d = normal[0] * lightDir[0] + normal[1] * lightDir[1] + normal[2] * lightDir[2]
       // d *= ilength;
 
       // we don't optimize for the d < 0 case since this tends to
@@ -114080,9 +116224,16 @@
       reflected[1] = normal[1] * 2 * d - lightDir[1]
       reflected[2] = normal[2] * 2 * d - lightDir[2]
 
-      VectorSubtract(backEnd.or.viewOrigin, v, viewer)
-      ilength = Q_rsqrt(DotProduct(viewer, viewer))
-      l = DotProduct(reflected, viewer)
+      viewer[0] = backEnd.or.viewOrigin[0] - v[0]
+      viewer[1] = backEnd.or.viewOrigin[1] - v[1]
+      viewer[2] = backEnd.or.viewOrigin[2] - v[2]
+      ilength = Q_rsqrt(
+        viewer[0] * viewer[0] + viewer[1] * viewer[1] + viewer[2] * viewer[2]
+      )
+      l =
+        reflected[0] * viewer[0] +
+        reflected[1] * viewer[1] +
+        reflected[2] * viewer[2]
       l = l * ilength
 
       if (l < 0) {
@@ -114105,16 +116256,22 @@
    **
    ** The basic vertex lighting calc
    */
+  // JS: the local vectors of C are made once, not on every call
+  var RB_CalcDiffuseColor_normal = [0, 0, 0]
+  var RB_CalcDiffuseColor_ambientLight = [0, 0, 0]
+  var RB_CalcDiffuseColor_lightDir = [0, 0, 0]
+  var RB_CalcDiffuseColor_directedLight = [0, 0, 0]
+
   function RB_CalcDiffuseColor_scalar(colors) {
     var i
     var j
-    var normal = [0, 0, 0] // JS: the normal of the vertex
+    var normal = RB_CalcDiffuseColor_normal // JS: the normal of the vertex
     var incoming
     var ent
     var ambientLightInt
-    var ambientLight = [0, 0, 0]
-    var lightDir = [0, 0, 0]
-    var directedLight = [0, 0, 0]
+    var ambientLight = RB_CalcDiffuseColor_ambientLight
+    var lightDir = RB_CalcDiffuseColor_lightDir
+    var directedLight = RB_CalcDiffuseColor_directedLight
     var numVertexes
     ent = backEnd.currentEntity
     ambientLightInt = ent.ambientLightInt
@@ -114127,7 +116284,9 @@
       normal[0] = tess.normal[i * 4]
       normal[1] = tess.normal[i * 4 + 1]
       normal[2] = tess.normal[i * 4 + 2]
-      incoming = DotProduct(normal, lightDir)
+      // JS: DotProduct written out, as in RB_CalcEnvironmentTexCoords
+      incoming =
+        normal[0] * lightDir[0] + normal[1] * lightDir[1] + normal[2] * lightDir[2]
       if (incoming <= 0) {
         // JS: the 4 bytes of ambientLightInt, low byte first
         colors[i * 4] = ambientLightInt & 255
@@ -114202,12 +116361,18 @@
   var s_cloudTexP = R_SkyArray([6, SKY_SUBDIVISIONS + 1, SKY_SUBDIVISIONS + 1])
 
   // JS: nested arrays of numbers, with the sizes in dims (a multidimensional
-  // C array)
+  // C array). The innermost arrays are Float64Array: plain arrays made here
+  // took the kind of elements of the outer ones, and kept every float of the
+  // sky boxed (a new heap number on each store, thousands in every frame that
+  // draws the sky).
   function R_SkyArray(dims) {
     var a = []
     var i
+    if (dims.length === 1) {
+      return new Float64Array(dims[0])
+    }
     for (i = 0; i < dims[0]; i++) {
-      a.push(dims.length > 1 ? R_SkyArray(dims.slice(1)) : 0)
+      a.push(R_SkyArray(dims.slice(1)))
     }
     return a
   }
@@ -114250,6 +116415,19 @@
     //  {1,2,-3}
   ]
 
+  // JS: the arrays C keeps on the stack in AddSkyPolygon, RB_ClipSkyPolygons,
+  // MakeSkyVec, DrawSkyBox and FillCloudBox are made once, as none of them
+  // calls itself or keeps them: a new array on every call was garbage of every
+  // frame. Each function writes them before it reads them.
+  var AddSkyPolygon_v = [0, 0, 0]
+  var AddSkyPolygon_av = [0, 0, 0]
+  var RB_ClipSkyPolygons_p = new Float64Array(5 * 3)
+  var MakeSkyVec_b = [0, 0, 0]
+  var DrawSkyBox_sky_mins_subd = [0, 0]
+  var DrawSkyBox_sky_maxs_subd = [0, 0]
+  var FillCloudBox_sky_mins_subd = [0, 0]
+  var FillCloudBox_sky_maxs_subd = [0, 0]
+
   /*
   ================
   AddSkyPolygon
@@ -114260,8 +116438,8 @@
   function AddSkyPolygon(nump, vecs) {
     var i
     var j
-    var v = [0, 0, 0]
-    var av = [0, 0, 0]
+    var v = AddSkyPolygon_v
+    var av = AddSkyPolygon_av
     var s
     var t
     var dv
@@ -114344,11 +116522,12 @@
   var sky_ON_EPSILON = 0.1 // point on plane side epsilon
   var MAX_CLIP_VERTS = 64
 
-  // JS: the local arrays of ClipSkyPolygon (dists, sides, newv) are made once
-  // for each stage of the recursion
+  // JS: the local arrays of ClipSkyPolygon (dists, sides, newv, newc) are made
+  // once for each stage of the recursion
   var ClipSkyPolygon_dists = []
   var ClipSkyPolygon_sides = []
   var ClipSkyPolygon_newv = []
+  var ClipSkyPolygon_newc = []
 
   function ClipSkyPolygon_Init() {
     var i
@@ -114359,6 +116538,7 @@
         new Float64Array(MAX_CLIP_VERTS * 3),
         new Float64Array(MAX_CLIP_VERTS * 3),
       ])
+      ClipSkyPolygon_newc.push([0, 0])
     }
   }
 
@@ -114381,7 +116561,7 @@
     var dists
     var sides
     var newv
-    var newc = [0, 0]
+    var newc
     var i
     var j
 
@@ -114397,6 +116577,7 @@
     dists = ClipSkyPolygon_dists[stage]
     sides = ClipSkyPolygon_sides[stage]
     newv = ClipSkyPolygon_newv[stage]
+    newc = ClipSkyPolygon_newc[stage]
 
     front = back = false
     norm = sky_clip[stage]
@@ -114499,7 +116680,7 @@
   ================
   */
   function RB_ClipSkyPolygons(input) {
-    var p = new Float64Array(5 * 3) // need one extra point for clipping
+    var p = RB_ClipSkyPolygons_p // need one extra point for clipping
     var i
     var j
     var k
@@ -114544,11 +116725,18 @@
    **
    ** Parms: s, t range from -1 to 1
    */
+  // JS: s and t are given as the subdivision, 0 to SKY_SUBDIVISIONS, and
+  // MakeSkyVec turns them into -1 to 1 itself, the same division its three
+  // callers do in C: a float given to a function is boxed, a new heap number
+  // for each of the hundreds of calls of every frame that draws the sky
   function MakeSkyVec(s, t, axis, outSt, outXYZ) {
-    var b = [0, 0, 0]
+    var b = MakeSkyVec_b
     var j
     var k
     var boxSize
+
+    s = (s - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS
+    t = (t - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS
 
     boxSize = backEnd.viewParms.zFar / 1.75 // div sqrt(3)
     b[0] = s * boxSize
@@ -114564,24 +116752,27 @@
       }
     }
 
-    // avoid bilerp seam
-    s = (s + 1) * 0.5
-    t = (t + 1) * 0.5
-    if (s < sky_min) {
-      s = sky_min
-    } else if (s > sky_max) {
-      s = sky_max
-    }
-
-    if (t < sky_min) {
-      t = sky_min
-    } else if (t > sky_max) {
-      t = sky_max
-    }
-
-    t = 1.0 - t
-
+    // JS: the texture coordinates are made only when outSt is given, the
+    // only use of them: made always, they were boxed in every call from
+    // FillCloudBox and R_InitSkyTexCoords, which give no outSt
     if (outSt) {
+      // avoid bilerp seam
+      s = (s + 1) * 0.5
+      t = (t + 1) * 0.5
+      if (s < sky_min) {
+        s = sky_min
+      } else if (s > sky_max) {
+        s = sky_max
+      }
+
+      if (t < sky_min) {
+        t = sky_min
+      } else if (t > sky_max) {
+        t = sky_max
+      }
+
+      t = 1.0 - t
+
       outSt[0] = s
       outSt[1] = t
     }
@@ -114636,8 +116827,8 @@
     var w_scale
     var h_offset
     var h_scale
-    var sky_mins_subd = [0, 0]
-    var sky_maxs_subd = [0, 0]
+    var sky_mins_subd = DrawSkyBox_sky_mins_subd
+    var sky_maxs_subd = DrawSkyBox_sky_maxs_subd
     var s
     var t
 
@@ -114700,13 +116891,7 @@
           s <= sky_maxs_subd[0] + HALF_SKY_SUBDIVISIONS;
           s++
         ) {
-          MakeSkyVec(
-            (s - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS,
-            (t - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS,
-            i,
-            s_skyTexCoords[t][s],
-            s_skyPoints[t][s]
-          )
+          MakeSkyVec(s, t, i, s_skyTexCoords[t][s], s_skyPoints[t][s])
 
           s_skyTexCoords[t][s][0] = s_skyTexCoords[t][s][0] * w_scale
           s_skyTexCoords[t][s][0] = s_skyTexCoords[t][s][0] + w_offset
@@ -114777,8 +116962,8 @@
 
   function FillCloudBox(_shader, stage) {
     var i
-    var sky_mins_subd = [0, 0]
-    var sky_maxs_subd = [0, 0]
+    var sky_mins_subd = FillCloudBox_sky_mins_subd
+    var sky_maxs_subd = FillCloudBox_sky_maxs_subd
     var s
     var t
     var MIN_T
@@ -114830,13 +117015,7 @@
           s <= sky_maxs_subd[0] + HALF_SKY_SUBDIVISIONS;
           s++
         ) {
-          MakeSkyVec(
-            (s - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS,
-            (t - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS,
-            i,
-            null,
-            s_skyPoints[t][s]
-          )
+          MakeSkyVec(s, t, i, null, s_skyPoints[t][s])
 
           s_skyTexCoords[t][s][0] = s_cloudTexCoords[i][t][s][0]
           s_skyTexCoords[t][s][1] = s_cloudTexCoords[i][t][s][1]
@@ -114892,7 +117071,10 @@
     var p
     var sRad
     var tRad
-    var skyVec = [0, 0, 0]
+    // JS: a Float64Array, like the s_skyPoints that MakeSkyVec fills while
+    // the sky is drawn: given a plain array here too, MakeSkyVec boxed the
+    // floats it stores, in every frame after the first sky shader is parsed
+    var skyVec = new Float64Array(3)
     var v = [0, 0, 0]
 
     // init zfar so MakeSkyVec works even though
@@ -114903,13 +117085,7 @@
       for (t = 0; t <= SKY_SUBDIVISIONS; t++) {
         for (s = 0; s <= SKY_SUBDIVISIONS; s++) {
           // compute vector from view origin to sky side integral point
-          MakeSkyVec(
-            (s - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS,
-            (t - HALF_SKY_SUBDIVISIONS) / HALF_SKY_SUBDIVISIONS,
-            i,
-            null,
-            skyVec
-          )
+          MakeSkyVec(s, t, i, null, skyVec)
 
           // compute parametric value 'p' that intersects with cloud layer
           p =
@@ -117561,11 +119737,14 @@
   var ProjectDlightTexture_texCoordsArray = new Float32Array(SHADER_MAX_VERTEXES * 2)
   var ProjectDlightTexture_colorArray = new Uint8Array(SHADER_MAX_VERTEXES * 4)
   var ProjectDlightTexture_hitIndexes = new Uint32Array(SHADER_MAX_INDEXES)
+  var ProjectDlightTexture_origin = [0, 0, 0]
+  var ProjectDlightTexture_floatColor = [0, 0, 0]
+  var ProjectDlightTexture_dist = [0, 0, 0]
 
   function ProjectDlightTexture_scalar() {
     var i
     var l
-    var origin = [0, 0, 0]
+    var origin = ProjectDlightTexture_origin
     var texCoords // JS: index into texCoordsArray
     var colors // JS: index into colorArray
     var clipBits = ProjectDlightTexture_clipBits
@@ -117575,12 +119754,12 @@
     var numIndexes
     var scale
     var radius
-    var floatColor = [0, 0, 0]
+    var floatColor = ProjectDlightTexture_floatColor
     var modulate = 0.0
     var dl
     var luminance
     var clip
-    var dist = [0, 0, 0]
+    var dist = ProjectDlightTexture_dist
     var a
     var b
     var c
@@ -118570,8 +120749,11 @@
   ==============
   */
   // JS: color is an array of 4 bytes
+  // JS: the local vectors of C are made once, not on every call
+  var RB_AddQuadStampExt_normal = [0, 0, 0]
+
   function RB_AddQuadStampExt(origin, left, up, color, s1, t1, s2, t2) {
-    var normal = [0, 0, 0]
+    var normal = RB_AddQuadStampExt_normal
     var ndx
     var xyz = tess.xyz
     var tc = tess.texCoords
@@ -118655,9 +120837,13 @@
   RB_SurfaceSprite
   ==============
   */
+  // JS: the local vectors of C are made once, not on every call
+  var RB_SurfaceSprite_left = [0, 0, 0]
+  var RB_SurfaceSprite_up = [0, 0, 0]
+
   function RB_SurfaceSprite() {
-    var left = [0, 0, 0]
-    var up = [0, 0, 0]
+    var left = RB_SurfaceSprite_left
+    var up = RB_SurfaceSprite_up
     var radius
     var s
     var c
@@ -118743,6 +120929,8 @@
     var ndx
     var dlightBits
     var needsNormal
+    var verts
+    var vertBytes
 
     dlightBits = srf.dlightBits
     tess.dlightBits = tess.dlightBits | dlightBits
@@ -118758,30 +120946,32 @@
 
     needsNormal = tess.shader.needsNormal
 
-    // JS: xyz, normal, texCoords and color are the index ndx * 4
+    // JS: xyz, normal, texCoords and color are the index ndx * 4; dv is the
+    // index of the vertex in the packed vertexes (see srfTriangles_t)
     ndx = tess.numVertexes * 4
-    for (i = 0; i < srf.numVerts; i++) {
-      dv = srf.verts[i]
-      tess.xyz[ndx + 0] = dv.xyz[0]
-      tess.xyz[ndx + 1] = dv.xyz[1]
-      tess.xyz[ndx + 2] = dv.xyz[2]
+    verts = srf.verts
+    vertBytes = srf.vertBytes
+    for (i = 0, dv = 0; i < srf.numVerts; i = i + 1, dv = dv + DV_SIZE) {
+      tess.xyz[ndx + 0] = verts[dv]
+      tess.xyz[ndx + 1] = verts[dv + 1]
+      tess.xyz[ndx + 2] = verts[dv + 2]
 
       if (needsNormal) {
-        tess.normal[ndx + 0] = dv.normal[0]
-        tess.normal[ndx + 1] = dv.normal[1]
-        tess.normal[ndx + 2] = dv.normal[2]
+        tess.normal[ndx + 0] = verts[dv + DV_NORMAL]
+        tess.normal[ndx + 1] = verts[dv + DV_NORMAL + 1]
+        tess.normal[ndx + 2] = verts[dv + DV_NORMAL + 2]
       }
 
-      tess.texCoords[ndx + 0] = dv.st[0]
-      tess.texCoords[ndx + 1] = dv.st[1]
+      tess.texCoords[ndx + 0] = verts[dv + DV_ST]
+      tess.texCoords[ndx + 1] = verts[dv + DV_ST + 1]
 
-      tess.texCoords[ndx + 2] = dv.lightmap[0]
-      tess.texCoords[ndx + 3] = dv.lightmap[1]
+      tess.texCoords[ndx + 2] = verts[dv + DV_LIGHTMAP]
+      tess.texCoords[ndx + 3] = verts[dv + DV_LIGHTMAP + 1]
 
-      tess.vertexColors[ndx + 0] = dv.color[0]
-      tess.vertexColors[ndx + 1] = dv.color[1]
-      tess.vertexColors[ndx + 2] = dv.color[2]
-      tess.vertexColors[ndx + 3] = dv.color[3]
+      tess.vertexColors[ndx + 0] = vertBytes[(dv + DV_COLOR) * 4]
+      tess.vertexColors[ndx + 1] = vertBytes[(dv + DV_COLOR) * 4 + 1]
+      tess.vertexColors[ndx + 2] = vertBytes[(dv + DV_COLOR) * 4 + 2]
+      tess.vertexColors[ndx + 3] = vertBytes[(dv + DV_COLOR) * 4 + 3]
 
       ndx = ndx + 4
     }
@@ -119142,6 +121332,10 @@
    ** LerpMeshVertexes
    */
   // JS: surf.xyzNormals holds the shorts of md3XyzNormal_t (tr_local.js)
+  // JS: the local vectors of C are made once, not on every call
+  var LerpMeshVertexes_uncompressedOldNormal = [0, 0, 0]
+  var LerpMeshVertexes_uncompressedNewNormal = [0, 0, 0]
+
   function LerpMeshVertexes_scalar(surf, backlerp) {
     var xyzNormals = surf.xyzNormals
     var oldXyz
@@ -119159,8 +121353,8 @@
     var lng
     var numVerts
     var sinTable = tr.sinTable
-    var uncompressedOldNormal = [0, 0, 0]
-    var uncompressedNewNormal = [0, 0, 0]
+    var uncompressedOldNormal = LerpMeshVertexes_uncompressedOldNormal
+    var uncompressedNewNormal = LerpMeshVertexes_uncompressedNewNormal
 
     // JS: outXyz, outNormal, newXyz... are indexes into tess.xyz, tess.normal
     // and surf.xyzNormals
@@ -119388,8 +121582,11 @@
     tess.numVertexes = tess.numVertexes + surf.numPoints
   }
 
+  // JS: the local vectors of C are made once, not on every call
+  var LodErrorForVolume_world = [0, 0, 0]
+
   function LodErrorForVolume(local, radius) {
-    var world = [0, 0, 0]
+    var world = LodErrorForVolume_world
     var d
 
     // never let it go negative
@@ -119443,6 +121640,9 @@
     var j
     var ndx
     var dv
+    var c
+    var verts
+    var vertBytes
     var rows
     var irows
     var vrows
@@ -119529,26 +121729,31 @@
       vDlightBits = numVertexes
       needsNormal = tess.shader.needsNormal
 
+      // JS: dv is the index of the vertex in the packed vertexes of the grid,
+      // c the index of its color bytes in vertBytes (see srfGridMesh_t)
+      verts = cv.verts
+      vertBytes = cv.vertBytes
       for (i = 0; i < rows; i++) {
         for (j = 0; j < lodWidth; j++) {
-          dv = cv.verts[heightTable[used + i] * cv.width + widthTable[j]]
+          dv = (heightTable[used + i] * cv.width + widthTable[j]) * DV_SIZE
+          c = (dv + DV_COLOR) * 8
 
-          tess.xyz[ndx + 0] = dv.xyz[0]
-          tess.xyz[ndx + 1] = dv.xyz[1]
-          tess.xyz[ndx + 2] = dv.xyz[2]
-          tess.texCoords[ndx + 0] = dv.st[0]
-          tess.texCoords[ndx + 1] = dv.st[1]
-          tess.texCoords[ndx + 2] = dv.lightmap[0]
-          tess.texCoords[ndx + 3] = dv.lightmap[1]
+          tess.xyz[ndx + 0] = verts[dv]
+          tess.xyz[ndx + 1] = verts[dv + 1]
+          tess.xyz[ndx + 2] = verts[dv + 2]
+          tess.texCoords[ndx + 0] = verts[dv + DV_ST]
+          tess.texCoords[ndx + 1] = verts[dv + DV_ST + 1]
+          tess.texCoords[ndx + 2] = verts[dv + DV_LIGHTMAP]
+          tess.texCoords[ndx + 3] = verts[dv + DV_LIGHTMAP + 1]
           if (needsNormal) {
-            tess.normal[ndx + 0] = dv.normal[0]
-            tess.normal[ndx + 1] = dv.normal[1]
-            tess.normal[ndx + 2] = dv.normal[2]
+            tess.normal[ndx + 0] = verts[dv + DV_NORMAL]
+            tess.normal[ndx + 1] = verts[dv + DV_NORMAL + 1]
+            tess.normal[ndx + 2] = verts[dv + DV_NORMAL + 2]
           }
-          tess.vertexColors[ndx + 0] = dv.color[0]
-          tess.vertexColors[ndx + 1] = dv.color[1]
-          tess.vertexColors[ndx + 2] = dv.color[2]
-          tess.vertexColors[ndx + 3] = dv.color[3]
+          tess.vertexColors[ndx + 0] = vertBytes[c]
+          tess.vertexColors[ndx + 1] = vertBytes[c + 1]
+          tess.vertexColors[ndx + 2] = vertBytes[c + 2]
+          tess.vertexColors[ndx + 3] = vertBytes[c + 3]
           tess.vertexDlightBits[vDlightBits] = dlightBits
           vDlightBits = vDlightBits + 1
           ndx = ndx + 4
@@ -119703,10 +121908,12 @@
   // tr_cmds.c -- port of renderergl1/tr_cmds.c
 
   // JS: the render command list is an array of command objects
-  // (backEndData.commands.cmds). R_GetCommandBuffer takes the size of the C
-  // command (SIZEOF_* in tr_local.js) and the new command object, adds the
-  // size to "used" so the list fills up like in C, appends the object and
-  // returns it, or returns null when C would have no room.
+  // (backEndData.commands.cmds, the first numCmds). R_GetCommandBuffer takes
+  // the size of the C command (SIZEOF_* in tr_local.js) and its commandId,
+  // adds the size to "used" so the list fills up like in C, appends a command
+  // object of that kind and returns it, or returns null when C would have no
+  // room. The command objects are made once (see renderCommandList_t): the
+  // caller sets every field, as C writes every field of a command.
 
   /*
   =====================
@@ -119799,19 +122006,21 @@
   R_IssueRenderCommands
   ====================
   */
+  // JS: the end-of-list command, made once
+  var R_IssueRenderCommands_endOfList = { commandId: RC_END_OF_LIST }
+
   function R_IssueRenderCommands(runPerformanceCounters) {
     var cmdList
-    var cmds
 
     cmdList = backEndData.commands
     // add an end-of-list command
-    cmdList.cmds.push({ commandId: RC_END_OF_LIST })
+    cmdList.cmds[cmdList.numCmds] = R_IssueRenderCommands_endOfList
 
     // clear it out, in case this is a sync and not a buffer flip
     cmdList.used = 0
-    // JS: the list gets a new empty array; the back end runs the old one
-    cmds = cmdList.cmds
-    cmdList.cmds = []
+    // JS: the list and its command objects start again; nothing adds a
+    // command while the back end runs this one, as in C
+    R_ClearCommandList(cmdList)
 
     if (runPerformanceCounters) {
       R_PerformanceCounters()
@@ -119820,8 +122029,59 @@
     // actually start the commands going
     if (!r_skipBackEnd.integer) {
       // let it start on the new batch
-      RB_ExecuteRenderCommands(cmds)
+      RB_ExecuteRenderCommands(cmdList.cmds)
     }
+  }
+
+  // JS: empties the list (C resets "used" only): the command objects of the
+  // list are free for the next commands
+  function R_ClearCommandList(cmdList) {
+    var i
+
+    cmdList.numCmds = 0
+    for (i = 0; i < cmdList.poolUsed.length; i++) {
+      cmdList.poolUsed[i] = 0
+    }
+  }
+
+  // JS: the command object of the next command of the kind commandId: one
+  // that no command of the list holds, made for an earlier list, or a new one
+  function R_NewRenderCommand(cmdList, commandId) {
+    var pool = cmdList.pools[commandId]
+    var n = cmdList.poolUsed[commandId]
+
+    if (n === pool.length) {
+      switch (commandId) {
+        case RC_SET_COLOR:
+          pool.push(new setColorCommand_t())
+          break
+        case RC_STRETCH_PIC:
+          pool.push(new stretchPicCommand_t())
+          break
+        case RC_DRAW_SURFS:
+          pool.push(new drawSurfsCommand_t())
+          break
+        case RC_DRAW_BUFFER:
+          pool.push(new drawBufferCommand_t())
+          break
+        case RC_SWAP_BUFFERS:
+          pool.push(new swapBuffersCommand_t())
+          break
+        case RC_SCREENSHOT:
+          pool.push(new screenshotCommand_t())
+          break
+        case RC_COLORMASK:
+          pool.push(new colorMaskCommand_t())
+          break
+        case RC_CLEARDEPTH:
+          pool.push(new clearDepthCommand_t())
+          break
+        default:
+          ri.Error(ERR_FATAL, "R_NewRenderCommand: bad command " + commandId)
+      }
+    }
+    cmdList.poolUsed[commandId] = n + 1
+    return pool[n]
   }
 
   /*
@@ -119845,9 +122105,10 @@
   make sure there is enough command space
   ============
   */
-  // JS: cmd is the new command object, returned when there is room
-  function R_GetCommandBufferReserved(bytes, reservedBytes, cmd) {
+  // JS: returns a command object of the kind commandId when there is room
+  function R_GetCommandBufferReserved(bytes, reservedBytes, commandId) {
     var cmdList
+    var cmd
 
     cmdList = backEndData.commands
     bytes = PAD(bytes, 8)
@@ -119867,7 +122128,9 @@
 
     cmdList.used = cmdList.used + bytes
 
-    cmdList.cmds.push(cmd)
+    cmd = R_NewRenderCommand(cmdList, commandId)
+    cmdList.cmds[cmdList.numCmds] = cmd
+    cmdList.numCmds = cmdList.numCmds + 1
     return cmd
   }
 
@@ -119878,8 +122141,12 @@
   returns NULL if there is not enough space for important commands
   =============
   */
-  function R_GetCommandBuffer(bytes, cmd) {
-    return R_GetCommandBufferReserved(bytes, PAD(SIZEOF_SWAPBUFFERSCOMMAND, 8), cmd)
+  function R_GetCommandBuffer(bytes, commandId) {
+    return R_GetCommandBufferReserved(
+      bytes,
+      PAD(SIZEOF_SWAPBUFFERSCOMMAND, 8),
+      commandId
+    )
   }
 
   /*
@@ -119892,7 +122159,7 @@
   function R_AddDrawSurfCmd(drawSurfs, firstDrawSurf, numDrawSurfs) {
     var cmd
 
-    cmd = R_GetCommandBuffer(SIZEOF_DRAWSURFSCOMMAND, new drawSurfsCommand_t())
+    cmd = R_GetCommandBuffer(SIZEOF_DRAWSURFSCOMMAND, RC_DRAW_SURFS)
     if (!cmd) {
       return
     }
@@ -119921,7 +122188,7 @@
     if (!tr.registered) {
       return
     }
-    cmd = R_GetCommandBuffer(SIZEOF_SETCOLORCOMMAND, new setColorCommand_t())
+    cmd = R_GetCommandBuffer(SIZEOF_SETCOLORCOMMAND, RC_SET_COLOR)
     if (!cmd) {
       return
     }
@@ -119947,7 +122214,7 @@
     if (!tr.registered) {
       return
     }
-    cmd = R_GetCommandBuffer(SIZEOF_STRETCHPICCOMMAND, new stretchPicCommand_t())
+    cmd = R_GetCommandBuffer(SIZEOF_STRETCHPICCOMMAND, RC_STRETCH_PIC)
     if (!cmd) {
       return
     }
@@ -120101,12 +122368,7 @@
     }
 
     if (glConfig.stereoEnabled) {
-      if (
-        !(cmd = R_GetCommandBuffer(
-          SIZEOF_DRAWBUFFERCOMMAND,
-          new drawBufferCommand_t()
-        ))
-      ) {
+      if (!(cmd = R_GetCommandBuffer(SIZEOF_DRAWBUFFERCOMMAND, RC_DRAW_BUFFER))) {
         return
       }
 
@@ -120139,28 +122401,19 @@
 
         if (stereoFrame === STEREO_LEFT) {
           if (
-            !(cmd = R_GetCommandBuffer(
-              SIZEOF_DRAWBUFFERCOMMAND,
-              new drawBufferCommand_t()
-            ))
+            !(cmd = R_GetCommandBuffer(SIZEOF_DRAWBUFFERCOMMAND, RC_DRAW_BUFFER))
           ) {
             return
           }
 
           if (
-            !(colcmd = R_GetCommandBuffer(
-              SIZEOF_COLORMASKCOMMAND,
-              new colorMaskCommand_t()
-            ))
+            !(colcmd = R_GetCommandBuffer(SIZEOF_COLORMASKCOMMAND, RC_COLORMASK))
           ) {
             return
           }
         } else if (stereoFrame === STEREO_RIGHT) {
           if (
-            !(cldcmd = R_GetCommandBuffer(
-              SIZEOF_CLEARDEPTHCOMMAND,
-              new clearDepthCommand_t()
-            ))
+            !(cldcmd = R_GetCommandBuffer(SIZEOF_CLEARDEPTHCOMMAND, RC_CLEARDEPTH))
           ) {
             return
           }
@@ -120168,10 +122421,7 @@
           cldcmd.commandId = RC_CLEARDEPTH
 
           if (
-            !(colcmd = R_GetCommandBuffer(
-              SIZEOF_COLORMASKCOMMAND,
-              new colorMaskCommand_t()
-            ))
+            !(colcmd = R_GetCommandBuffer(SIZEOF_COLORMASKCOMMAND, RC_COLORMASK))
           ) {
             return
           }
@@ -120192,12 +122442,7 @@
           )
         }
 
-        if (
-          !(cmd = R_GetCommandBuffer(
-            SIZEOF_DRAWBUFFERCOMMAND,
-            new drawBufferCommand_t()
-          ))
-        ) {
+        if (!(cmd = R_GetCommandBuffer(SIZEOF_DRAWBUFFERCOMMAND, RC_DRAW_BUFFER))) {
           return
         }
       }
@@ -120229,19 +122474,22 @@
   =============
   */
   // JS: returns { frontEndMsec, backEndMsec } (C fills two pointers); both
-  // are 0 when C returns without filling them
+  // are 0 when C returns without filling them. The object is made once: the
+  // caller reads it at once
+  var RE_EndFrame_times = { frontEndMsec: 0, backEndMsec: 0 }
+
   function RE_EndFrame() {
     var cmd
-    var times = { frontEndMsec: 0, backEndMsec: 0 }
+    var times = RE_EndFrame_times
 
+    R_ImageScratchFrame() // JS: see R_ImageScratch
+
+    times.frontEndMsec = 0
+    times.backEndMsec = 0
     if (!tr.registered) {
       return times
     }
-    cmd = R_GetCommandBufferReserved(
-      SIZEOF_SWAPBUFFERSCOMMAND,
-      0,
-      new swapBuffersCommand_t()
-    )
+    cmd = R_GetCommandBufferReserved(SIZEOF_SWAPBUFFERSCOMMAND, 0, RC_SWAP_BUFFERS)
     if (!cmd) {
       return times
     }
@@ -120773,7 +123021,7 @@
   function R_TakeScreenshot(x, y, width, height, name, jpeg) {
     var cmd
 
-    cmd = R_GetCommandBuffer(SIZEOF_SCREENSHOTCOMMAND, new screenshotCommand_t())
+    cmd = R_GetCommandBuffer(SIZEOF_SCREENSHOTCOMMAND, RC_SCREENSHOT)
     if (!cmd) {
       return
     }
@@ -121524,6 +123772,10 @@
 
     // JS: the arrays of backEndData are allocated by its constructor
     backEndData = new backEndData_t(max_polys, max_polyverts)
+    // JS: the scratch of R_RadixSort starts again with it. What it holds is
+    // never read (see R_RadixSort), but it would keep the surfaces of the
+    // last map, and the polys of the last backEndData, until a larger sort.
+    R_RadixSort_scratch = []
     R_InitNextFrame()
 
     // JS: the parts that take long, and the rest, run in the next frames
@@ -123944,6 +126196,11 @@
   // JS: the events saved by the listeners (SDL's event queue)
   var in_events = []
 
+  // JS: an empty array for the events of the next frame, or null: the array of
+  // the last frame, emptied by IN_ProcessEvents, so that no array is made in
+  // each frame
+  var in_eventsFree = null
+
   // JS: the element whose events the listeners get, or null
   var in_listening = null
 
@@ -125132,7 +127389,8 @@
 
     // JS: the events the listeners saved since the last frame (SDL_PollEvent)
     events = in_events
-    in_events = []
+    in_events = in_eventsFree !== null ? in_eventsFree : []
+    in_eventsFree = null
 
     for (i = 0; i < events.length; i++) {
       e = events[i]
@@ -125310,6 +127568,10 @@
           break
       }
     }
+
+    // JS: the array of these events is that of the next frame
+    events.length = 0
+    in_eventsFree = events
   }
 
   /*
@@ -128220,6 +130482,32 @@
       this.pointcontents = null
     }
 
+    // JS: memset of a pmove_t, for the ones that are made once
+    function pmove_clear(p) {
+      var i
+
+      p.ps = null
+      usercmd_clear(p.cmd)
+      p.tracemask = 0
+      p.debugLevel = 0
+      p.noFootsteps = false
+      p.gauntletHit = false
+      p.framecount = 0
+      p.numtouch = 0
+      for (i = 0; i < MAXTOUCH; i++) {
+        p.touchents[i] = 0
+      }
+      VectorClear(p.mins)
+      VectorClear(p.maxs)
+      p.watertype = 0
+      p.waterlevel = 0
+      p.xyspeed = 0
+      p.pmove_fixed = 0
+      p.pmove_msec = 0
+      p.trace = null
+      p.pointcontents = null
+    }
+
     // eslint-disable-next-line no-unused-vars
     function animation_t() {
       this.firstFrame = 0
@@ -129083,6 +131371,9 @@
       return null
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var BG_PlayerTouchesItem_origin = [0, 0, 0]
+
     /*
     ============
     BG_PlayerTouchesItem
@@ -129092,7 +131383,7 @@
     ============
     */
     function BG_PlayerTouchesItem(ps, item, atTime) {
-      var origin = [0, 0, 0]
+      var origin = BG_PlayerTouchesItem_origin
 
       BG_EvaluateTrajectory(item.pos, atTime, origin)
 
@@ -129425,13 +131716,16 @@
       ps.eventSequence = ps.eventSequence + 1
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var BG_TouchJumpPad_angles = [0, 0, 0]
+
     /*
     ========================
     BG_TouchJumpPad
     ========================
     */
     function BG_TouchJumpPad(ps, jumppad) {
-      var angles = [0, 0, 0]
+      var angles = BG_TouchJumpPad_angles
       var p
       var effectNum
 
@@ -129776,6 +132070,9 @@
       }
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var PM_Friction_vec = [0, 0, 0]
+
     /*
     ==================
     PM_Friction
@@ -129784,7 +132081,7 @@
     ==================
     */
     function PM_Friction() {
-      var vec = [0, 0, 0]
+      var vec = PM_Friction_vec
       var vel
       var speed
       var newspeed
@@ -129989,15 +132286,19 @@
       return true
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_CheckWaterJump_spot = [0, 0, 0]
+    var PM_CheckWaterJump_flatforward = [0, 0, 0]
+
     /*
     =============
     PM_CheckWaterJump
     =============
     */
     function PM_CheckWaterJump() {
-      var spot = [0, 0, 0]
+      var spot = PM_CheckWaterJump_spot
       var cont
-      var flatforward = [0, 0, 0]
+      var flatforward = PM_CheckWaterJump_flatforward
 
       if (pm.ps.pm_time) {
         return false
@@ -130058,6 +132359,10 @@
       }
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_WaterMove_wishvel = [0, 0, 0]
+    var PM_WaterMove_wishdir = [0, 0, 0]
+
     /*
     ===================
     PM_WaterMove
@@ -130066,9 +132371,9 @@
     */
     function PM_WaterMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_WaterMove_wishvel
       var wishspeed
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_WaterMove_wishdir
       var scale
       var vel
 
@@ -130126,6 +132431,10 @@
       PM_SlideMove(false)
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_FlyMove_wishvel = [0, 0, 0]
+    var PM_FlyMove_wishdir = [0, 0, 0]
+
     /*
     ===================
     PM_FlyMove
@@ -130135,9 +132444,9 @@
     */
     function PM_FlyMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_FlyMove_wishvel
       var wishspeed
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_FlyMove_wishdir
       var scale
 
       // normal slowdown
@@ -130169,6 +132478,11 @@
       PM_StepSlideMove(false)
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_AirMove_wishvel = [0, 0, 0]
+    var PM_AirMove_wishdir = [0, 0, 0]
+    var PM_AirMove_cmd = new usercmd_t()
+
     /*
     ===================
     PM_AirMove
@@ -130177,13 +132491,13 @@
     */
     function PM_AirMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_AirMove_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_AirMove_wishdir
       var wishspeed
       var scale
-      var cmd = new usercmd_t()
+      var cmd = PM_AirMove_cmd
 
       PM_Friction()
 
@@ -130229,6 +132543,10 @@
       PM_StepSlideMove(true)
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_GrappleMove_vel = [0, 0, 0]
+    var PM_GrappleMove_v = [0, 0, 0]
+
     /*
     ===================
     PM_GrappleMove
@@ -130236,8 +132554,8 @@
     ===================
     */
     function PM_GrappleMove() {
-      var vel = [0, 0, 0]
-      var v = [0, 0, 0]
+      var vel = PM_GrappleMove_vel
+      var v = PM_GrappleMove_v
       var vlen
 
       VectorScale(pml.forward, -16, v)
@@ -130257,6 +132575,11 @@
       pml.groundPlane = false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_WalkMove_wishvel = [0, 0, 0]
+    var PM_WalkMove_wishdir = [0, 0, 0]
+    var PM_WalkMove_cmd = new usercmd_t()
+
     /*
     ===================
     PM_WalkMove
@@ -130265,13 +132588,13 @@
     */
     function PM_WalkMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_WalkMove_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_WalkMove_wishdir
       var wishspeed
       var scale
-      var cmd = new usercmd_t()
+      var cmd = PM_WalkMove_cmd
       var accelerate
       var vel
       var waterScale
@@ -130422,6 +132745,10 @@
       }
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_NoclipMove_wishvel = [0, 0, 0]
+    var PM_NoclipMove_wishdir = [0, 0, 0]
+
     /*
     ===============
     PM_NoclipMove
@@ -130434,10 +132761,10 @@
       var control
       var newspeed
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_NoclipMove_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_NoclipMove_wishdir
       var wishspeed
       var scale
 
@@ -130595,6 +132922,9 @@
       pm.ps.bobCycle = 0
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var PM_CorrectAllSolid_point = [0, 0, 0]
+
     /*
     =============
     PM_CorrectAllSolid
@@ -130604,7 +132934,7 @@
       var i
       var j
       var k
-      var point = [0, 0, 0]
+      var point = PM_CorrectAllSolid_point
 
       if (pm.debugLevel) {
         Com_Printf("%i:allsolid\n", c_pmove)
@@ -130655,6 +132985,10 @@
       return false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_GroundTraceMissed_trace = new trace_t()
+    var PM_GroundTraceMissed_point = [0, 0, 0]
+
     /*
     =============
     PM_GroundTraceMissed
@@ -130663,8 +132997,8 @@
     =============
     */
     function PM_GroundTraceMissed() {
-      var trace = new trace_t()
-      var point = [0, 0, 0]
+      var trace = PM_GroundTraceMissed_trace
+      var point = PM_GroundTraceMissed_point
 
       if (pm.ps.groundEntityNum !== ENTITYNUM_NONE) {
         // we just transitioned into freefall
@@ -130702,14 +133036,18 @@
       pml.walking = false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_GroundTrace_point = [0, 0, 0]
+    var PM_GroundTrace_trace = new trace_t()
+
     /*
     =============
     PM_GroundTrace
     =============
     */
     function PM_GroundTrace() {
-      var point = [0, 0, 0]
-      var trace = new trace_t()
+      var point = PM_GroundTrace_point
+      var trace = PM_GroundTrace_trace
 
       point[0] = pm.ps.origin[0]
       point[1] = pm.ps.origin[1]
@@ -130810,13 +133148,16 @@
       PM_AddTouchEnt(trace.entityNum)
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var PM_SetWaterLevel_point = [0, 0, 0]
+
     /*
     =============
     PM_SetWaterLevel  FIXME: avoid this twice?  certainly if not moving
     =============
     */
     function PM_SetWaterLevel() {
-      var point = [0, 0, 0]
+      var point = PM_SetWaterLevel_point
       var cont
       var sample1
       var sample2
@@ -130851,6 +133192,9 @@
       }
     }
 
+    // JS: the trace that C keeps on the stack, made once (see PORTING.md)
+    var PM_CheckDuck_trace = new trace_t()
+
     /*
     ==============
     PM_CheckDuck
@@ -130859,7 +133203,7 @@
     ==============
     */
     function PM_CheckDuck() {
-      var trace = new trace_t()
+      var trace = PM_CheckDuck_trace
 
       if (pm.ps.powerups[PW_INVULNERABILITY]) {
         if (pm.ps.pm_flags & PMF_INVULEXPAND) {
@@ -131650,28 +133994,41 @@
     ==================
     */
     var MAX_CLIP_PLANES = 5
+
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_SlideMove_dir = [0, 0, 0]
+    var PM_SlideMove_planes = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var PM_SlideMove_primal_velocity = [0, 0, 0]
+    var PM_SlideMove_clipVelocity = [0, 0, 0]
+    var PM_SlideMove_trace = new trace_t()
+    var PM_SlideMove_end = [0, 0, 0]
+    var PM_SlideMove_endVelocity = [0, 0, 0]
+    var PM_SlideMove_endClipVelocity = [0, 0, 0]
+
     function PM_SlideMove(gravity) {
       var bumpcount
       var numbumps
-      var dir = [0, 0, 0]
+      var dir = PM_SlideMove_dir
       var d
       var numplanes
-      var planes = []
-      var primal_velocity = [0, 0, 0]
-      var clipVelocity = [0, 0, 0]
+      var planes = PM_SlideMove_planes
+      var primal_velocity = PM_SlideMove_primal_velocity
+      var clipVelocity = PM_SlideMove_clipVelocity
       var i
       var j
       var k
-      var trace = new trace_t()
-      var end = [0, 0, 0]
+      var trace = PM_SlideMove_trace
+      var end = PM_SlideMove_end
       var time_left
       var into
-      var endVelocity = [0, 0, 0]
-      var endClipVelocity = [0, 0, 0]
-
-      for (i = 0; i < MAX_CLIP_PLANES; i++) {
-        planes.push([0, 0, 0])
-      }
+      var endVelocity = PM_SlideMove_endVelocity
+      var endClipVelocity = PM_SlideMove_endClipVelocity
 
       numbumps = 4
 
@@ -131861,6 +134218,13 @@
       return bumpcount !== 0
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_StepSlideMove_start_o = [0, 0, 0]
+    var PM_StepSlideMove_start_v = [0, 0, 0]
+    var PM_StepSlideMove_trace = new trace_t()
+    var PM_StepSlideMove_up = [0, 0, 0]
+    var PM_StepSlideMove_down = [0, 0, 0]
+
     /*
     ==================
     PM_StepSlideMove
@@ -131868,11 +134232,11 @@
     ==================
     */
     function PM_StepSlideMove(gravity) {
-      var start_o = [0, 0, 0]
-      var start_v = [0, 0, 0]
-      var trace = new trace_t()
-      var up = [0, 0, 0]
-      var down = [0, 0, 0]
+      var start_o = PM_StepSlideMove_start_o
+      var start_v = PM_StepSlideMove_start_v
+      var trace = PM_StepSlideMove_trace
+      var up = PM_StepSlideMove_up
+      var down = PM_StepSlideMove_down
       var stepSize
       var delta
 
@@ -135369,6 +137733,9 @@
       ed.inuse = false
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var G_TempEntity_snapped = [0, 0, 0]
+
     /*
     =================
     G_TempEntity
@@ -135380,7 +137747,7 @@
     */
     function G_TempEntity(origin, event) {
       var e
-      var snapped = [0, 0, 0]
+      var snapped = G_TempEntity_snapped
 
       e = G_Spawn()
       e.s.eType = ET_EVENTS + event
@@ -136956,6 +139323,9 @@
       }
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var G_BounceItem_velocity = [0, 0, 0]
+
     /*
     ================
     G_BounceItem
@@ -136963,7 +139333,7 @@
     ================
     */
     function G_BounceItem(ent, trace) {
-      var velocity = [0, 0, 0]
+      var velocity = G_BounceItem_velocity
       var dot
       var hitTime
 
@@ -136991,6 +139361,10 @@
       ent.s.pos.trTime = level.time
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var G_RunItem_origin = [0, 0, 0]
+    var G_RunItem_tr = new trace_t()
+
     /*
     ================
     G_RunItem
@@ -136998,9 +139372,9 @@
     ================
     */
     function G_RunItem(ent) {
-      var origin = [0, 0, 0]
+      var origin = G_RunItem_origin
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
+      var tr = G_RunItem_tr
       var contents
       var mask
 
@@ -140041,6 +142415,9 @@
     ===========================================================================
     */
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var P_DamageFeedback_angles = [0, 0, 0]
+
     /*
     ===============
     G_DamageFeedback
@@ -140054,7 +142431,7 @@
     function P_DamageFeedback(player) {
       var client
       var count
-      var angles = [0, 0, 0]
+      var angles = P_DamageFeedback_angles
 
       client = player.client
       if (client.ps.pm_type === PM_DEAD) {
@@ -140198,6 +142575,9 @@
 
     //==============================================================
 
+    // JS: the trace that C keeps on the stack, made once (see PORTING.md)
+    var ClientImpacts_trace = new trace_t()
+
     /*
     ==============
     ClientImpacts
@@ -140210,7 +142590,8 @@
       var trace
       var other
 
-      trace = new trace_t()
+      trace = ClientImpacts_trace
+      trace_clear(trace)
       for (i = 0; i < pm.numtouch; i++) {
         for (j = 0; j < i; j++) {
           if (pm.touchents[j] === pm.touchents[i]) {
@@ -140237,6 +142618,12 @@
     // was "static vec3_t range" in G_TouchTriggers
     var G_TouchTriggers_range = [40, 40, 52]
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var G_TouchTriggers_touch = []
+    var G_TouchTriggers_trace = new trace_t()
+    var G_TouchTriggers_mins = [0, 0, 0]
+    var G_TouchTriggers_maxs = [0, 0, 0]
+
     /*
     ============
     G_TouchTriggers
@@ -140248,11 +142635,11 @@
     function G_TouchTriggers(ent) {
       var i
       var num
-      var touch = []
+      var touch = G_TouchTriggers_touch
       var hit
-      var trace
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
+      var trace = G_TouchTriggers_trace
+      var mins = G_TouchTriggers_mins
+      var maxs = G_TouchTriggers_maxs
       var range = G_TouchTriggers_range
 
       if (!ent.client) {
@@ -140307,7 +142694,7 @@
           }
         }
 
-        trace = new trace_t()
+        trace_clear(trace)
 
         if (hit.touch) {
           hit.touch(hit, ent, trace)
@@ -140324,6 +142711,9 @@
         ent.client.ps.jumppad_ent = 0
       }
     }
+
+    // JS: the pmove_t that C keeps on the stack, made once (see PORTING.md)
+    var SpectatorThink_pm = new pmove_t()
 
     /*
     =================
@@ -140354,7 +142744,8 @@
         client.ps.speed = 400 // faster than normal
 
         // set up for pmove
-        pm = new pmove_t()
+        pm = SpectatorThink_pm
+        pmove_clear(pm)
         pm.ps = client.ps
         usercmd_copy(ucmd, pm.cmd)
         pm.tracemask = MASK_PLAYERSOLID & ~CONTENTS_BODY // spectators can fly through bodies
@@ -140488,6 +142879,10 @@
       }
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var ClientEvents_origin = [0, 0, 0]
+    var ClientEvents_angles = [0, 0, 0]
+
     /*
     ================
     ClientEvents
@@ -140502,8 +142897,8 @@
       var event
       var client
       var damage
-      var origin = [0, 0, 0]
-      var angles = [0, 0, 0]
+      var origin = ClientEvents_origin
+      var angles = ClientEvents_angles
       var item
       var drop
 
@@ -140615,6 +143010,9 @@
         ps.externalEvent = extEvent
       }
     }
+
+    // JS: the pmove_t that C keeps on the stack, made once (see PORTING.md)
+    var ClientThink_real_pm = new pmove_t()
 
     /*
     ==============
@@ -140743,7 +143141,8 @@
       // set up for pmove
       oldEventSequence = client.ps.eventSequence
 
-      pm = new pmove_t()
+      pm = ClientThink_real_pm
+      pmove_clear(pm)
 
       // check for the hit-scan gauntlet, don't let the action
       // go through as an attack unless it actually hits something
@@ -144995,6 +147394,13 @@
       }
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var CanDamage_dest = [0, 0, 0]
+    var CanDamage_tr = new trace_t()
+    var CanDamage_midpoint = [0, 0, 0]
+    var CanDamage_offsetmins = [-15, -15, -15]
+    var CanDamage_offsetmaxs = [15, 15, 15]
+
     /*
     ============
     CanDamage
@@ -145004,12 +147410,12 @@
     ============
     */
     function CanDamage(targ, origin) {
-      var dest = [0, 0, 0]
+      var dest = CanDamage_dest
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
-      var midpoint = [0, 0, 0]
-      var offsetmins = [-15, -15, -15]
-      var offsetmaxs = [15, 15, 15]
+      var tr = CanDamage_tr
+      var midpoint = CanDamage_midpoint
+      var offsetmins = CanDamage_offsetmins
+      var offsetmaxs = CanDamage_offsetmaxs
 
       // use the midpoint of the bounds instead of the origin, because
       // bmodels may have their origin is 0,0,0
@@ -145171,6 +147577,13 @@
       return false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var G_RadiusDamage_entityList = []
+    var G_RadiusDamage_mins = [0, 0, 0]
+    var G_RadiusDamage_maxs = [0, 0, 0]
+    var G_RadiusDamage_v = [0, 0, 0]
+    var G_RadiusDamage_dir = [0, 0, 0]
+
     /*
     ============
     G_RadiusDamage
@@ -145180,12 +147593,12 @@
       var points
       var dist
       var ent
-      var entityList = []
+      var entityList = G_RadiusDamage_entityList
       var numListedEntities
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
-      var v = [0, 0, 0]
-      var dir = [0, 0, 0]
+      var mins = G_RadiusDamage_mins
+      var maxs = G_RadiusDamage_maxs
+      var v = G_RadiusDamage_v
+      var dir = G_RadiusDamage_dir
       var i
       var e
       var hitClient = false
@@ -145311,6 +147724,10 @@
 
     function Weapon_Gauntlet(_ent) {}
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var CheckGauntletAttack_tr = new trace_t()
+    var CheckGauntletAttack_end = [0, 0, 0]
+
     /*
     ===============
     CheckGauntletAttack
@@ -145318,8 +147735,8 @@
     */
     function CheckGauntletAttack(ent) {
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
-      var end = [0, 0, 0]
+      var tr = CheckGauntletAttack_tr
+      var end = CheckGauntletAttack_end
       var tent
       var traceEnt
       var damage
@@ -145401,10 +147818,14 @@
     var MACHINEGUN_DAMAGE = 7
     var MACHINEGUN_TEAM_DAMAGE = 5 // wimpier MG in teamplay
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var Bullet_Fire_tr = new trace_t()
+    var Bullet_Fire_end = [0, 0, 0]
+
     function Bullet_Fire(ent, spread, damage, mod) {
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
-      var end = [0, 0, 0]
+      var tr = Bullet_Fire_tr
+      var end = Bullet_Fire_end
       var r
       var u
       var tent
@@ -145483,15 +147904,20 @@
     // client predicts same spreads
     var DEFAULT_SHOTGUN_DAMAGE = 10
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var ShotgunPellet_tr = new trace_t()
+    var ShotgunPellet_tr_start = [0, 0, 0]
+    var ShotgunPellet_tr_end = [0, 0, 0]
+
     function ShotgunPellet(start, end, ent) {
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
+      var tr = ShotgunPellet_tr
       var damage
       var i
       var passent
       var traceEnt
-      var tr_start = [0, 0, 0]
-      var tr_end = [0, 0, 0]
+      var tr_start = ShotgunPellet_tr_start
+      var tr_end = ShotgunPellet_tr_end
       var hitClient = false
 
       passent = ent.s.number
@@ -145519,18 +147945,27 @@
       return false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var ShotgunPattern_end = [0, 0, 0]
+    var ShotgunPattern_localForward = [0, 0, 0]
+    var ShotgunPattern_localRight = [0, 0, 0]
+    var ShotgunPattern_localUp = [0, 0, 0]
+    var ShotgunPattern_seedp = [0]
+
     // this should match CG_ShotgunPattern
     function ShotgunPattern(origin, origin2, seed, ent) {
       var i
       var r
       var u
-      var end = [0, 0, 0]
-      var localForward = [0, 0, 0]
-      var localRight = [0, 0, 0]
-      var localUp = [0, 0, 0]
+      var end = ShotgunPattern_end
+      var localForward = ShotgunPattern_localForward
+      var localRight = ShotgunPattern_localRight
+      var localUp = ShotgunPattern_localUp
       var hitClient = false
       // JS: Q_crandom takes the seed in a one-element array
-      var seedp = [seed]
+      var seedp = ShotgunPattern_seedp
+
+      seedp[0] = seed
 
       // derive the right and up vectors from the forward vector, because
       // the client won't have any other information
@@ -145637,9 +148072,14 @@
     =================
     */
     var MAX_RAIL_HITS = 4
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var weapon_railgun_fire_end = [0, 0, 0]
+    var weapon_railgun_fire_trace = new trace_t()
+    var weapon_railgun_fire_unlinkedEntities = []
+
     function weapon_railgun_fire(ent) {
-      var end = [0, 0, 0]
-      var trace = new trace_t()
+      var end = weapon_railgun_fire_end
+      var trace = weapon_railgun_fire_trace
       var tent
       var traceEnt
       var damage
@@ -145647,7 +148087,7 @@
       var hits
       var unlinked
       var passent
-      var unlinkedEntities = []
+      var unlinkedEntities = weapon_railgun_fire_unlinkedEntities
 
       damage = (100 * s_quadFactor) | 0
 
@@ -145756,9 +148196,13 @@
       G_FreeEntity(ent)
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var Weapon_HookThink_v = [0, 0, 0]
+    var Weapon_HookThink_oldorigin = [0, 0, 0]
+
     function Weapon_HookThink(ent) {
-      var v = [0, 0, 0]
-      var oldorigin = [0, 0, 0]
+      var v = Weapon_HookThink_v
+      var oldorigin = Weapon_HookThink_oldorigin
 
       if (ent.enemy) {
         VectorCopy(ent.r.currentOrigin, oldorigin)
@@ -145787,10 +148231,14 @@
     ======================================================================
     */
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var Weapon_LightningFire_tr = new trace_t()
+    var Weapon_LightningFire_end = [0, 0, 0]
+
     function Weapon_LightningFire(ent) {
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
-      var end = [0, 0, 0]
+      var tr = Weapon_LightningFire_tr
+      var end = Weapon_LightningFire_end
       var traceEnt
       var tent
       var damage
@@ -145999,6 +148447,9 @@
 
     var MISSILE_PRESTEP_TIME = 50
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var G_BounceMissile_velocity = [0, 0, 0]
+
     /*
     ================
     G_BounceMissile
@@ -146006,7 +148457,7 @@
     ================
     */
     function G_BounceMissile(ent, trace) {
-      var velocity = [0, 0, 0]
+      var velocity = G_BounceMissile_velocity
       var dot
       var hitTime
 
@@ -146032,6 +148483,10 @@
       ent.s.pos.trTime = level.time
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var G_ExplodeMissile_dir = [0, 0, 0]
+    var G_ExplodeMissile_origin = [0, 0, 0]
+
     /*
     ================
     G_ExplodeMissile
@@ -146040,8 +148495,8 @@
     ================
     */
     function G_ExplodeMissile(ent) {
-      var dir = [0, 0, 0]
-      var origin = [0, 0, 0]
+      var dir = G_ExplodeMissile_dir
+      var origin = G_ExplodeMissile_origin
 
       BG_EvaluateTrajectory(ent.s.pos, level.time, origin)
       SnapVector(origin)
@@ -146076,6 +148531,10 @@
       trap_LinkEntity(ent)
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var G_MissileImpact_velocity = [0, 0, 0]
+    var G_MissileImpact_v = [0, 0, 0]
+
     /*
     ================
     G_MissileImpact
@@ -146084,9 +148543,9 @@
     function G_MissileImpact(ent, trace) {
       var other
       var hitClient = false
-      var velocity = [0, 0, 0]
+      var velocity = G_MissileImpact_velocity
       var nent
-      var v = [0, 0, 0]
+      var v = G_MissileImpact_v
 
       other = g_entities[trace.entityNum]
 
@@ -146207,15 +148666,19 @@
       trap_LinkEntity(ent)
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var G_RunMissile_origin = [0, 0, 0]
+    var G_RunMissile_tr = new trace_t()
+
     /*
     ================
     G_RunMissile
     ================
     */
     function G_RunMissile(ent) {
-      var origin = [0, 0, 0]
+      var origin = G_RunMissile_origin
       // eslint-disable-next-line no-shadow
-      var tr = new trace_t()
+      var tr = G_RunMissile_tr
       var passent
 
       // get current position
@@ -151095,13 +153558,18 @@
       }
     }
 
+    // JS: the local trace of BotAI_Trace, made once: the bots trace many times
+    // in every frame, BotAI_Trace never calls itself, and trap_Trace writes
+    // every field
+    var BotAI_Trace_trace = new trace_t()
+
     /*
     ==================
     BotAI_Trace
     ==================
     */
     function BotAI_Trace(bsptrace, start, mins, maxs, end, passent, contentmask) {
-      var trace = new trace_t()
+      var trace = BotAI_Trace_trace
 
       trap_Trace(trace, start, mins, maxs, end, passent, contentmask)
       //copy the trace information
@@ -151220,6 +153688,10 @@
       )
     }
 
+    // JS: the local info of BotTestAAS, made once: ClientThink_real calls it in
+    // every frame, and trap_AAS_AreaInfo writes every field before it is read
+    var BotTestAAS_info = new aas_areainfo_t()
+
     /*
     ==================
     BotTestAAS
@@ -151227,7 +153699,7 @@
     */
     function BotTestAAS(origin) {
       var areanum
-      var info = new aas_areainfo_t()
+      var info = BotTestAAS_info
 
       trap_Cvar_Update(bot_testsolid)
       trap_Cvar_Update(bot_testclusters)
@@ -151915,17 +154387,26 @@
       trap_EA_View(bs.client, bs.viewangles)
     }
 
+    // JS: the locals angles, forward and right of BotInputToUserCommand, and bi
+    // of BotUpdateInput, made once: they run for every bot in every frame,
+    // neither calls itself, and each is written before it is read (bi by
+    // trap_EA_GetInput, which copies the whole input)
+    var BotInputToUserCommand_angles = [0, 0, 0]
+    var BotInputToUserCommand_forward = [0, 0, 0]
+    var BotInputToUserCommand_right = [0, 0, 0]
+    var BotUpdateInput_bi = new bot_input_t()
+
     /*
     ==============
     BotInputToUserCommand
     ==============
     */
     function BotInputToUserCommand(bi, ucmd, delta_angles, time) {
-      var angles = [0, 0, 0]
+      var angles = BotInputToUserCommand_angles
       // eslint-disable-next-line no-shadow
-      var forward = [0, 0, 0]
+      var forward = BotInputToUserCommand_forward
       // eslint-disable-next-line no-shadow
-      var right = [0, 0, 0]
+      var right = BotInputToUserCommand_right
       var temp
       var j
       var f
@@ -152064,7 +154545,7 @@
     ==============
     */
     function BotUpdateInput(bs, time, elapsed_time) {
-      var bi = new bot_input_t()
+      var bi = BotUpdateInput_bi
       var j
 
       //add the delta angles to the bot's current view angles
@@ -152618,6 +155099,9 @@
     var botlib_residual = 0
     // was "static int lastbotthink_time" in BotAIStartFrame
     var lastbotthink_time = 0
+    // JS: the local state of BotAIStartFrame, made once: it is cleared for
+    // every entity, and trap_BotLibUpdateEntity only reads it
+    var BotAIStartFrame_state = new bot_entitystate_t()
 
     /*
     ==================
@@ -152627,7 +155111,7 @@
     function BotAIStartFrame(time) {
       var i
       var ent
-      var state = new bot_entitystate_t()
+      var state = BotAIStartFrame_state
       var elapsed_time
       var thinktime
 
@@ -153728,11 +156212,16 @@
     BotPointAreaNum
     ==================
     */
+    // JS: made once; AAS_TraceAreas writes the areas it returns, end is written
+    // before it is read
+    var BotPointAreaNum_areas = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var BotPointAreaNum_end = [0, 0, 0]
+
     function BotPointAreaNum(origin) {
       var areanum
       var numareas
-      var areas = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-      var end = [0, 0, 0]
+      var areas = BotPointAreaNum_areas
+      var end = BotPointAreaNum_end
 
       areanum = trap_AAS_PointAreaNum(origin)
       if (areanum) {
@@ -153969,9 +156458,14 @@
     BotSetupForMovement
     ==================
     */
-    function BotSetupForMovement(bs) {
-      var initmove = new bot_initmove_t()
+    // JS: made once; every field is written below, or_moveflags set to 0 as by
+    // the memset of C, and BotInitMoveState copies the fields
+    var BotSetupForMovement_initmove = new bot_initmove_t()
 
+    function BotSetupForMovement(bs) {
+      var initmove = BotSetupForMovement_initmove
+
+      initmove.or_moveflags = 0
       VectorCopy(bs.cur_ps.origin, initmove.origin)
       VectorCopy(bs.cur_ps.velocity, initmove.velocity)
       VectorClear(initmove.viewoffset)
@@ -154020,8 +156514,11 @@
     BotUpdateInventory
     ==================
     */
+    // JS: made once; every element is written before it is read
+    var BotUpdateInventory_oldinventory = new Int32Array(MAX_ITEMS)
+
     function BotUpdateInventory(bs) {
-      var oldinventory = new Int32Array(MAX_ITEMS)
+      var oldinventory = BotUpdateInventory_oldinventory
       var i
 
       for (i = 0; i < MAX_ITEMS; i++) {
@@ -154084,9 +156581,14 @@
     BotUpdateBattleInventory
     ==================
     */
+    // JS: made once; BotEntityInfo fills every field, dir is written before it
+    // is read
+    var BotUpdateBattleInventory_dir = [0, 0, 0]
+    var BotUpdateBattleInventory_entinfo = new aas_entityinfo_t()
+
     function BotUpdateBattleInventory(bs, enemy) {
-      var dir = [0, 0, 0]
-      var entinfo = new aas_entityinfo_t()
+      var dir = BotUpdateBattleInventory_dir
+      var entinfo = BotUpdateBattleInventory_entinfo
 
       BotEntityInfo(enemy, entinfo)
       VectorSubtract(entinfo.origin, bs.origin, dir)
@@ -154173,8 +156675,11 @@
     BotInLavaOrSlime
     ==================
     */
+    // JS: made once; written before it is read
+    var BotInLavaOrSlime_feet = [0, 0, 0]
+
     function BotInLavaOrSlime(bs) {
-      var feet = [0, 0, 0]
+      var feet = BotInLavaOrSlime_feet
 
       VectorCopy(bs.origin, feet)
       feet[2] = feet[2] - 23
@@ -154373,8 +156878,11 @@
     BotWantsToRetreat
     ==================
     */
+    // JS: made once; BotEntityInfo fills every field before it is read
+    var BotWantsToRetreat_entinfo = new aas_entityinfo_t()
+
     function BotWantsToRetreat(bs) {
-      var entinfo = new aas_entityinfo_t()
+      var entinfo = BotWantsToRetreat_entinfo
 
       if (gametype === GT_CTF) {
         //always retreat when carrying a CTF flag
@@ -154406,8 +156914,11 @@
     BotWantsToChase
     ==================
     */
+    // JS: made once; BotEntityInfo fills every field before it is read
+    var BotWantsToChase_entinfo = new aas_entityinfo_t()
+
     function BotWantsToChase(bs) {
-      var entinfo = new aas_entityinfo_t()
+      var entinfo = BotWantsToChase_entinfo
 
       if (gametype === GT_CTF) {
         //never chase when carrying a CTF flag
@@ -154782,6 +157293,15 @@
     BotAttackMove
     ==================
     */
+    // JS: made once; each is written before it is read (up is only read, and
+    // BotEntityInfo fills every field of entinfo)
+    var BotAttackMove_forward = [0, 0, 0]
+    var BotAttackMove_backward = [0, 0, 0]
+    var BotAttackMove_sideward = [0, 0, 0]
+    var BotAttackMove_hordir = [0, 0, 0]
+    var BotAttackMove_up = [0, 0, 1]
+    var BotAttackMove_entinfo = new aas_entityinfo_t()
+
     // JS: returns a new bot_moveresult_t (C returns the struct by value)
     function BotAttackMove(bs, tfl) {
       var movetype
@@ -154795,13 +157315,13 @@
       var attack_dist
       var attack_range
       // eslint-disable-next-line no-shadow
-      var forward = [0, 0, 0]
-      var backward = [0, 0, 0]
-      var sideward = [0, 0, 0]
-      var hordir = [0, 0, 0]
+      var forward = BotAttackMove_forward
+      var backward = BotAttackMove_backward
+      var sideward = BotAttackMove_sideward
+      var hordir = BotAttackMove_hordir
       // eslint-disable-next-line no-shadow
-      var up = [0, 0, 1]
-      var entinfo = new aas_entityinfo_t()
+      var up = BotAttackMove_up
+      var entinfo = BotAttackMove_entinfo
       var moveresult = new bot_moveresult_t()
       var goal = new bot_goal_t()
 
@@ -155009,6 +157529,17 @@
       return true
     }
 
+    // JS: the locals of BotEntityVisible, made once: the bots call it many
+    // times in every frame, it never calls itself, and each is written before
+    // it is read
+    var BotEntityVisible_trace = new bsp_trace_t()
+    var BotEntityVisible_entinfo = new aas_entityinfo_t()
+    var BotEntityVisible_dir = [0, 0, 0]
+    var BotEntityVisible_entangles = [0, 0, 0]
+    var BotEntityVisible_start = [0, 0, 0]
+    var BotEntityVisible_end = [0, 0, 0]
+    var BotEntityVisible_middle = [0, 0, 0]
+
     /*
     ==================
     BotEntityVisible
@@ -155029,13 +157560,13 @@
       var waterfactor
       var vis
       var bestvis
-      var trace = new bsp_trace_t()
-      var entinfo = new aas_entityinfo_t()
-      var dir = [0, 0, 0]
-      var entangles = [0, 0, 0]
-      var start = [0, 0, 0]
-      var end = [0, 0, 0]
-      var middle = [0, 0, 0]
+      var trace = BotEntityVisible_trace
+      var entinfo = BotEntityVisible_entinfo
+      var dir = BotEntityVisible_dir
+      var entangles = BotEntityVisible_entangles
+      var start = BotEntityVisible_start
+      var end = BotEntityVisible_end
+      var middle = BotEntityVisible_middle
 
       BotEntityInfo(ent, entinfo)
       if (!entinfo.valid) {
@@ -155142,6 +157673,13 @@
       return bestvis
     }
 
+    // JS: the locals of BotFindEnemy, made once: it never calls itself, and
+    // each is written before it is read
+    var BotFindEnemy_entinfo = new aas_entityinfo_t()
+    var BotFindEnemy_curenemyinfo = new aas_entityinfo_t()
+    var BotFindEnemy_dir = [0, 0, 0]
+    var BotFindEnemy_angles = [0, 0, 0]
+
     /*
     ==================
     BotFindEnemy
@@ -155156,10 +157694,10 @@
       var vis
       var squaredist
       var cursquaredist
-      var entinfo = new aas_entityinfo_t()
-      var curenemyinfo = new aas_entityinfo_t()
-      var dir = [0, 0, 0]
-      var angles = [0, 0, 0]
+      var entinfo = BotFindEnemy_entinfo
+      var curenemyinfo = BotFindEnemy_curenemyinfo
+      var dir = BotFindEnemy_dir
+      var angles = BotFindEnemy_angles
 
       alertness = trap_Characteristic_BFloat(
         bs.character,
@@ -155452,6 +157990,27 @@
       return result
     }
 
+    // JS: the locals of BotAimAtEnemy, made once: it never calls itself, each
+    // is written before it is read (wi is cleared first, as a new one: C
+    // leaves it as it is when the weapon is not valid), mins and maxs are only
+    // read, and goal only ever gets the same five fields
+    var BotAimAtEnemy_dir = [0, 0, 0]
+    var BotAimAtEnemy_bestorigin = [0, 0, 0]
+    var BotAimAtEnemy_end = [0, 0, 0]
+    var BotAimAtEnemy_start = [0, 0, 0]
+    var BotAimAtEnemy_groundtarget = [0, 0, 0]
+    var BotAimAtEnemy_cmdmove = [0, 0, 0]
+    var BotAimAtEnemy_enemyvelocity = [0, 0, 0]
+    var BotAimAtEnemy_mins = [-4, -4, -4]
+    var BotAimAtEnemy_maxs = [4, 4, 4]
+    var BotAimAtEnemy_wi = new weaponinfo_t()
+    var BotAimAtEnemy_entinfo = new aas_entityinfo_t()
+    var BotAimAtEnemy_goal = new bot_goal_t()
+    var BotAimAtEnemy_trace = new bsp_trace_t()
+    var BotAimAtEnemy_target = [0, 0, 0]
+    var BotAimAtEnemy_move = new aas_clientmove_t()
+    var BotAimAtEnemy_origin = [0, 0, 0]
+
     /*
     ==================
     BotAimAtEnemy
@@ -155466,22 +158025,22 @@
       var aim_accuracy
       var speed
       var reactiontime
-      var dir = [0, 0, 0]
-      var bestorigin = [0, 0, 0]
-      var end = [0, 0, 0]
-      var start = [0, 0, 0]
-      var groundtarget = [0, 0, 0]
-      var cmdmove = [0, 0, 0]
-      var enemyvelocity = [0, 0, 0]
-      var mins = [-4, -4, -4]
-      var maxs = [4, 4, 4]
-      var wi = new weaponinfo_t()
-      var entinfo = new aas_entityinfo_t()
-      var goal = new bot_goal_t()
-      var trace = new bsp_trace_t()
-      var target = [0, 0, 0]
-      var move = new aas_clientmove_t()
-      var origin = [0, 0, 0]
+      var dir = BotAimAtEnemy_dir
+      var bestorigin = BotAimAtEnemy_bestorigin
+      var end = BotAimAtEnemy_end
+      var start = BotAimAtEnemy_start
+      var groundtarget = BotAimAtEnemy_groundtarget
+      var cmdmove = BotAimAtEnemy_cmdmove
+      var enemyvelocity = BotAimAtEnemy_enemyvelocity
+      var mins = BotAimAtEnemy_mins
+      var maxs = BotAimAtEnemy_maxs
+      var wi = BotAimAtEnemy_wi
+      var entinfo = BotAimAtEnemy_entinfo
+      var goal = BotAimAtEnemy_goal
+      var trace = BotAimAtEnemy_trace
+      var target = BotAimAtEnemy_target
+      var move = BotAimAtEnemy_move
+      var origin = BotAimAtEnemy_origin
 
       //if the bot has no enemy
       if (bs.enemy < 0) {
@@ -155530,6 +158089,7 @@
       }
 
       //get the weapon information
+      weaponinfo_clear(wi)
       trap_BotGetWeaponInfo(bs.ws, bs.weaponnum, wi)
       //get the weapon specific aim accuracy and or aim skill
       if (wi.number === WP_MACHINEGUN) {
@@ -155885,6 +158445,23 @@
       }
     }
 
+    // JS: the locals of BotCheckAttack, made once: it never calls itself, each
+    // is written before it is read (wi is cleared first, as a new one: C
+    // leaves it as it is when the weapon is not valid), and mins and maxs are
+    // only read
+    var BotCheckAttack_bsptrace = new bsp_trace_t()
+    var BotCheckAttack_forward = [0, 0, 0]
+    var BotCheckAttack_right = [0, 0, 0]
+    var BotCheckAttack_start = [0, 0, 0]
+    var BotCheckAttack_end = [0, 0, 0]
+    var BotCheckAttack_dir = [0, 0, 0]
+    var BotCheckAttack_angles = [0, 0, 0]
+    var BotCheckAttack_wi = new weaponinfo_t()
+    var BotCheckAttack_trace = new bsp_trace_t()
+    var BotCheckAttack_entinfo = new aas_entityinfo_t()
+    var BotCheckAttack_mins = [-8, -8, -8]
+    var BotCheckAttack_maxs = [8, 8, 8]
+
     /*
     ==================
     BotCheckAttack
@@ -155896,21 +158473,21 @@
       var fov
       var firethrottle
       var attackentity
-      var bsptrace = new bsp_trace_t()
+      var bsptrace = BotCheckAttack_bsptrace
       //float selfpreservation;
       // eslint-disable-next-line no-shadow
-      var forward = [0, 0, 0]
+      var forward = BotCheckAttack_forward
       // eslint-disable-next-line no-shadow
-      var right = [0, 0, 0]
-      var start = [0, 0, 0]
-      var end = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var angles = [0, 0, 0]
-      var wi = new weaponinfo_t()
-      var trace = new bsp_trace_t()
-      var entinfo = new aas_entityinfo_t()
-      var mins = [-8, -8, -8]
-      var maxs = [8, 8, 8]
+      var right = BotCheckAttack_right
+      var start = BotCheckAttack_start
+      var end = BotCheckAttack_end
+      var dir = BotCheckAttack_dir
+      var angles = BotCheckAttack_angles
+      var wi = BotCheckAttack_wi
+      var trace = BotCheckAttack_trace
+      var entinfo = BotCheckAttack_entinfo
+      var mins = BotCheckAttack_mins
+      var maxs = BotCheckAttack_maxs
 
       attackentity = bs.enemy
       //
@@ -155984,6 +158561,7 @@
       }
 
       //get the weapon info
+      weaponinfo_clear(wi)
       trap_BotGetWeaponInfo(bs.ws, bs.weaponnum, wi)
       //get the start point shooting from
       VectorCopy(bs.origin, start)
@@ -156037,14 +158615,19 @@
     BotMapScripts
     ==================
     */
+    // JS: made once; BotEntityInfo fills every field of entinfo before it is
+    // read, and dir is written before it is read
+    var BotMapScripts_entinfo = new aas_entityinfo_t()
+    var BotMapScripts_dir = [0, 0, 0]
+
     function BotMapScripts(bs) {
       var info
       var mapname
       var i
       var shootbutton
       var aim_accuracy
-      var entinfo = new aas_entityinfo_t()
-      var dir = [0, 0, 0]
+      var entinfo = BotMapScripts_entinfo
+      var dir = BotMapScripts_dir
       var mins
       var maxs
       var buttonorg
@@ -156965,6 +159548,17 @@
       VectorCopy(dir, moveresult.movedir)
     }
 
+    // JS: the locals of BotAIBlocked, made once: the AI nodes call it in every
+    // frame, it never calls itself, each is written before it is read (the
+    // activate goal is cleared by BotGetActivateGoal, and the stack of the bot
+    // gets a copy of it), and up is only read
+    var BotAIBlocked_hordir = [0, 0, 0]
+    var BotAIBlocked_sideward = [0, 0, 0]
+    var BotAIBlocked_angles = [0, 0, 0]
+    var BotAIBlocked_up = [0, 0, 1]
+    var BotAIBlocked_entinfo = new aas_entityinfo_t()
+    var BotAIBlocked_activategoal = new bot_activategoal_t()
+
     /*
     ==================
     BotAIBlocked
@@ -156979,14 +159573,14 @@
     function BotAIBlocked(bs, moveresult, activate) {
       var movetype
       var bspent
-      var hordir = [0, 0, 0]
-      var sideward = [0, 0, 0]
-      var angles = [0, 0, 0]
+      var hordir = BotAIBlocked_hordir
+      var sideward = BotAIBlocked_sideward
+      var angles = BotAIBlocked_angles
       // eslint-disable-next-line no-shadow
-      var up = [0, 0, 1]
+      var up = BotAIBlocked_up
       //vec3_t start, end, mins, maxs;
-      var entinfo = new aas_entityinfo_t()
-      var activategoal = new bot_activategoal_t()
+      var entinfo = BotAIBlocked_entinfo
+      var activategoal = BotAIBlocked_activategoal
 
       // if the bot is not blocked by anything
       if (!moveresult.blocked) {
@@ -157091,6 +159685,12 @@
       }
     }
 
+    // JS: the locals of BotAIPredictObstacles, made once: it never calls
+    // itself, trap_AAS_PredictRoute writes every field it reads, and the
+    // activate goal is used as in BotAIBlocked
+    var BotAIPredictObstacles_activategoal = new bot_activategoal_t()
+    var BotAIPredictObstacles_route = new aas_predictroute_t()
+
     /*
     ==================
     BotAIPredictObstacles
@@ -157105,8 +159705,8 @@
       var modelnum
       var entitynum
       var bspent
-      var activategoal = new bot_activategoal_t()
-      var route = new aas_predictroute_t()
+      var activategoal = BotAIPredictObstacles_activategoal
+      var route = BotAIPredictObstacles_route
 
       if (!bot_predictobstacles.integer) {
         return false
@@ -157182,6 +159782,10 @@
     BotCheckConsoleMessages
     ==================
     */
+    // JS: made once; trap_BotNextConsoleMessage fills every field of m that is
+    // read
+    var BotCheckConsoleMessages_m = new bot_consolemessage_t()
+
     function BotCheckConsoleMessages(bs) {
       var botname
       var message
@@ -157191,13 +159795,18 @@
       var chat_reply
       var context
       var handle
-      var m = new bot_consolemessage_t()
-      var match = new bot_match_t()
+      var m = BotCheckConsoleMessages_m
+      // JS: a new bot_match_t once per call, as before, but made only when
+      // there is a message (most calls have none)
+      var match = null
 
       //the name of this bot
       botname = ClientName(bs.client, MAX_NETNAME)
       //
       while ((handle = trap_BotNextConsoleMessage(bs.cs, m)) !== 0) {
+        if (!match) {
+          match = new bot_match_t()
+        }
         //if the chat state is flooded with messages the bot will read them quickly
         if (trap_BotNumConsoleMessages(bs.cs) < 10) {
           //if it is a chat message the bot needs some time to read it
@@ -157548,9 +160157,13 @@
     BotCheckSnapshot
     ==================
     */
+    // JS: made once; BotAI_GetSnapshotEntity and BotAI_GetEntityState clear it
+    // before they fill it, and nothing keeps it
+    var BotCheckSnapshot_state = new entityState_t()
+
     function BotCheckSnapshot(bs) {
       var ent
-      var state = new entityState_t()
+      var state = BotCheckSnapshot_state
 
       //remove all avoid spots
       trap_BotAddAvoidSpot(bs.ms, vec3_origin, 0, AVOID_CLEAR)
@@ -158334,15 +160947,24 @@
     however this saves us a lot of code
     ==================
     */
+    // JS: made once; BotRoamGoal writes target before it is read, dir and dir2
+    // are written before they are read, and BotEntityInfo fills every field of
+    // entinfo and botinfo before they are read
+    var BotGetLongTermGoal_target = [0, 0, 0]
+    var BotGetLongTermGoal_dir = [0, 0, 0]
+    var BotGetLongTermGoal_dir2 = [0, 0, 0]
+    var BotGetLongTermGoal_entinfo = new aas_entityinfo_t()
+    var BotGetLongTermGoal_botinfo = new aas_entityinfo_t()
+
     function BotGetLongTermGoal(bs, tfl, retreat, goal) {
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var dir2 = [0, 0, 0]
+      var target = BotGetLongTermGoal_target
+      var dir = BotGetLongTermGoal_dir
+      var dir2 = BotGetLongTermGoal_dir2
       var buf
       var areanum
       var croucher
-      var entinfo = new aas_entityinfo_t()
-      var botinfo = new aas_entityinfo_t()
+      var entinfo = BotGetLongTermGoal_entinfo
+      var botinfo = BotGetLongTermGoal_botinfo
       var wp
 
       if (bs.ltgtype === LTG_TEAMHELP && !retreat) {
@@ -158959,11 +161581,16 @@
     BotLongTermGoal
     ==================
     */
+    // JS: made once; BotEntityInfo fills every field of entinfo before it is
+    // read, and dir is written before it is read
+    var BotLongTermGoal_entinfo = new aas_entityinfo_t()
+    var BotLongTermGoal_dir = [0, 0, 0]
+
     function BotLongTermGoal(bs, tfl, retreat, goal) {
-      var entinfo = new aas_entityinfo_t()
+      var entinfo = BotLongTermGoal_entinfo
       var squaredist
       var areanum
-      var dir = [0, 0, 0]
+      var dir = BotLongTermGoal_dir
 
       //FIXME: also have air long term goals?
       //
@@ -159285,15 +161912,22 @@
      try to deactivate obstacles like proximity mines on the bot's path
     ==================
     */
+    // JS: made once; target and dir are written before they are read, BotAI_Trace
+    // fills bsptrace, and BotAI_GetEntityState clears state before it fills it
+    var BotClearPath_target = [0, 0, 0]
+    var BotClearPath_dir = [0, 0, 0]
+    var BotClearPath_bsptrace = new bsp_trace_t()
+    var BotClearPath_state = new entityState_t()
+
     function BotClearPath(bs, moveresult) {
       var i
       var bestmine
       var dist
       var bestdist
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var bsptrace = new bsp_trace_t()
-      var state = new entityState_t()
+      var target = BotClearPath_target
+      var dir = BotClearPath_dir
+      var bsptrace = BotClearPath_bsptrace
+      var state = BotClearPath_state
 
       // if there is a dead body wearing kamikze nearby
       if (bs.kamikazebody) {
@@ -159662,11 +162296,23 @@
     AINode_Seek_NBG
     ==================
     */
+    // JS: the locals made once, and cleared on each call like new ones
+    var AINode_Seek_NBG_goal = new bot_goal_t()
+    var AINode_Seek_NBG_target = [0, 0, 0]
+    var AINode_Seek_NBG_dir = [0, 0, 0]
+    var AINode_Seek_NBG_moveresult = new bot_moveresult_t()
+
     function AINode_Seek_NBG(bs) {
-      var goal = new bot_goal_t()
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var moveresult = new bot_moveresult_t()
+      var goal = AINode_Seek_NBG_goal
+      var target = AINode_Seek_NBG_target
+      var dir = AINode_Seek_NBG_dir
+      var moveresult = AINode_Seek_NBG_moveresult
+
+      // JS: cleared like the new ones they replace
+      bot_goal_clear(goal)
+      VectorClear(target)
+      VectorClear(dir)
+      bot_moveresult_clear(moveresult)
 
       if (BotIsObserver(bs)) {
         AIEnter_Observer(bs, "seek nbg: observer")
@@ -159809,14 +162455,26 @@
     AINode_Seek_LTG
     ==================
     */
+    // JS: the locals made once, and cleared on each call like new ones
+    var AINode_Seek_LTG_goal = new bot_goal_t()
+    var AINode_Seek_LTG_target = [0, 0, 0]
+    var AINode_Seek_LTG_dir = [0, 0, 0]
+    var AINode_Seek_LTG_moveresult = new bot_moveresult_t()
+
     function AINode_Seek_LTG(bs) {
-      var goal = new bot_goal_t()
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var moveresult = new bot_moveresult_t()
+      var goal = AINode_Seek_LTG_goal
+      var target = AINode_Seek_LTG_target
+      var dir = AINode_Seek_LTG_dir
+      var moveresult = AINode_Seek_LTG_moveresult
       var range
       //char buf[128];
       //bot_goal_t tmpgoal;
+
+      // JS: cleared like the new ones they replace
+      bot_goal_clear(goal)
+      VectorClear(target)
+      VectorClear(dir)
+      bot_moveresult_clear(moveresult)
 
       if (BotIsObserver(bs)) {
         AIEnter_Observer(bs, "seek ltg: observer")
@@ -160000,11 +162658,19 @@
     AINode_Battle_Fight
     ==================
     */
+    // JS: the locals made once, and cleared on each call like new ones
+    var AINode_Battle_Fight_target = [0, 0, 0]
+    var AINode_Battle_Fight_entinfo = new aas_entityinfo_t()
+
     function AINode_Battle_Fight(bs) {
       var areanum
-      var target = [0, 0, 0]
-      var entinfo = new aas_entityinfo_t()
+      var target = AINode_Battle_Fight_target
+      var entinfo = AINode_Battle_Fight_entinfo
       var moveresult
+
+      // JS: cleared like the new ones they replace
+      VectorClear(target)
+      aas_entityinfo_clear(entinfo)
 
       if (BotIsObserver(bs)) {
         AIEnter_Observer(bs, "battle fight: observer")
@@ -160154,12 +162820,24 @@
     AINode_Battle_Chase
     ==================
     */
+    // JS: the locals made once, and cleared on each call like new ones
+    var AINode_Battle_Chase_goal = new bot_goal_t()
+    var AINode_Battle_Chase_target = [0, 0, 0]
+    var AINode_Battle_Chase_dir = [0, 0, 0]
+    var AINode_Battle_Chase_moveresult = new bot_moveresult_t()
+
     function AINode_Battle_Chase(bs) {
-      var goal = new bot_goal_t()
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var moveresult = new bot_moveresult_t()
+      var goal = AINode_Battle_Chase_goal
+      var target = AINode_Battle_Chase_target
+      var dir = AINode_Battle_Chase_dir
+      var moveresult = AINode_Battle_Chase_moveresult
       var range
+
+      // JS: cleared like the new ones they replace
+      bot_goal_clear(goal)
+      VectorClear(target)
+      VectorClear(dir)
+      bot_moveresult_clear(moveresult)
 
       if (BotIsObserver(bs)) {
         AIEnter_Observer(bs, "battle chase: observer")
@@ -160303,15 +162981,29 @@
     AINode_Battle_Retreat
     ==================
     */
+    // JS: the locals made once, and cleared on each call like new ones
+    var AINode_Battle_Retreat_goal = new bot_goal_t()
+    var AINode_Battle_Retreat_entinfo = new aas_entityinfo_t()
+    var AINode_Battle_Retreat_moveresult = new bot_moveresult_t()
+    var AINode_Battle_Retreat_target = [0, 0, 0]
+    var AINode_Battle_Retreat_dir = [0, 0, 0]
+
     function AINode_Battle_Retreat(bs) {
-      var goal = new bot_goal_t()
-      var entinfo = new aas_entityinfo_t()
-      var moveresult = new bot_moveresult_t()
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
+      var goal = AINode_Battle_Retreat_goal
+      var entinfo = AINode_Battle_Retreat_entinfo
+      var moveresult = AINode_Battle_Retreat_moveresult
+      var target = AINode_Battle_Retreat_target
+      var dir = AINode_Battle_Retreat_dir
       var attack_skill
       var range
       var areanum
+
+      // JS: cleared like the new ones they replace
+      bot_goal_clear(goal)
+      aas_entityinfo_clear(entinfo)
+      bot_moveresult_clear(moveresult)
+      VectorClear(target)
+      VectorClear(dir)
 
       if (BotIsObserver(bs)) {
         AIEnter_Observer(bs, "battle retreat: observer")
@@ -160481,14 +163173,28 @@
     AINode_Battle_NBG
     ==================
     */
+    // JS: the locals made once, and cleared on each call like new ones
+    var AINode_Battle_NBG_goal = new bot_goal_t()
+    var AINode_Battle_NBG_entinfo = new aas_entityinfo_t()
+    var AINode_Battle_NBG_moveresult = new bot_moveresult_t()
+    var AINode_Battle_NBG_target = [0, 0, 0]
+    var AINode_Battle_NBG_dir = [0, 0, 0]
+
     function AINode_Battle_NBG(bs) {
       var areanum
-      var goal = new bot_goal_t()
-      var entinfo = new aas_entityinfo_t()
-      var moveresult = new bot_moveresult_t()
+      var goal = AINode_Battle_NBG_goal
+      var entinfo = AINode_Battle_NBG_entinfo
+      var moveresult = AINode_Battle_NBG_moveresult
       var attack_skill
-      var target = [0, 0, 0]
-      var dir = [0, 0, 0]
+      var target = AINode_Battle_NBG_target
+      var dir = AINode_Battle_NBG_dir
+
+      // JS: cleared like the new ones they replace
+      bot_goal_clear(goal)
+      aas_entityinfo_clear(entinfo)
+      bot_moveresult_clear(moveresult)
+      VectorClear(target)
+      VectorClear(dir)
 
       if (BotIsObserver(bs)) {
         AIEnter_Observer(bs, "battle nbg: observer")
@@ -167428,6 +170134,33 @@
       this.pointcontents = null
     }
 
+    // JS: memset of a pmove_t, for the ones that are made once
+    // eslint-disable-next-line no-unused-vars
+    function pmove_clear(p) {
+      var i
+
+      p.ps = null
+      usercmd_clear(p.cmd)
+      p.tracemask = 0
+      p.debugLevel = 0
+      p.noFootsteps = false
+      p.gauntletHit = false
+      p.framecount = 0
+      p.numtouch = 0
+      for (i = 0; i < MAXTOUCH; i++) {
+        p.touchents[i] = 0
+      }
+      VectorClear(p.mins)
+      VectorClear(p.maxs)
+      p.watertype = 0
+      p.waterlevel = 0
+      p.xyspeed = 0
+      p.pmove_fixed = 0
+      p.pmove_msec = 0
+      p.trace = null
+      p.pointcontents = null
+    }
+
     function animation_t() {
       this.firstFrame = 0
       this.numFrames = 0
@@ -168290,6 +171023,9 @@
       return null
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var BG_PlayerTouchesItem_origin = [0, 0, 0]
+
     /*
     ============
     BG_PlayerTouchesItem
@@ -168299,7 +171035,7 @@
     ============
     */
     function BG_PlayerTouchesItem(ps, item, atTime) {
-      var origin = [0, 0, 0]
+      var origin = BG_PlayerTouchesItem_origin
 
       BG_EvaluateTrajectory(item.pos, atTime, origin)
 
@@ -168632,13 +171368,16 @@
       ps.eventSequence = ps.eventSequence + 1
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var BG_TouchJumpPad_angles = [0, 0, 0]
+
     /*
     ========================
     BG_TouchJumpPad
     ========================
     */
     function BG_TouchJumpPad(ps, jumppad) {
-      var angles = [0, 0, 0]
+      var angles = BG_TouchJumpPad_angles
       var p
       var effectNum
 
@@ -168984,6 +171723,9 @@
       }
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var PM_Friction_vec = [0, 0, 0]
+
     /*
     ==================
     PM_Friction
@@ -168992,7 +171734,7 @@
     ==================
     */
     function PM_Friction() {
-      var vec = [0, 0, 0]
+      var vec = PM_Friction_vec
       var vel
       var speed
       var newspeed
@@ -169197,15 +171939,19 @@
       return true
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_CheckWaterJump_spot = [0, 0, 0]
+    var PM_CheckWaterJump_flatforward = [0, 0, 0]
+
     /*
     =============
     PM_CheckWaterJump
     =============
     */
     function PM_CheckWaterJump() {
-      var spot = [0, 0, 0]
+      var spot = PM_CheckWaterJump_spot
       var cont
-      var flatforward = [0, 0, 0]
+      var flatforward = PM_CheckWaterJump_flatforward
 
       if (pm.ps.pm_time) {
         return false
@@ -169266,6 +172012,10 @@
       }
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_WaterMove_wishvel = [0, 0, 0]
+    var PM_WaterMove_wishdir = [0, 0, 0]
+
     /*
     ===================
     PM_WaterMove
@@ -169274,9 +172024,9 @@
     */
     function PM_WaterMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_WaterMove_wishvel
       var wishspeed
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_WaterMove_wishdir
       var scale
       var vel
 
@@ -169334,6 +172084,10 @@
       PM_SlideMove(false)
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_FlyMove_wishvel = [0, 0, 0]
+    var PM_FlyMove_wishdir = [0, 0, 0]
+
     /*
     ===================
     PM_FlyMove
@@ -169343,9 +172097,9 @@
     */
     function PM_FlyMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_FlyMove_wishvel
       var wishspeed
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_FlyMove_wishdir
       var scale
 
       // normal slowdown
@@ -169377,6 +172131,11 @@
       PM_StepSlideMove(false)
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_AirMove_wishvel = [0, 0, 0]
+    var PM_AirMove_wishdir = [0, 0, 0]
+    var PM_AirMove_cmd = new usercmd_t()
+
     /*
     ===================
     PM_AirMove
@@ -169385,13 +172144,13 @@
     */
     function PM_AirMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_AirMove_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_AirMove_wishdir
       var wishspeed
       var scale
-      var cmd = new usercmd_t()
+      var cmd = PM_AirMove_cmd
 
       PM_Friction()
 
@@ -169437,6 +172196,10 @@
       PM_StepSlideMove(true)
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_GrappleMove_vel = [0, 0, 0]
+    var PM_GrappleMove_v = [0, 0, 0]
+
     /*
     ===================
     PM_GrappleMove
@@ -169444,8 +172207,8 @@
     ===================
     */
     function PM_GrappleMove() {
-      var vel = [0, 0, 0]
-      var v = [0, 0, 0]
+      var vel = PM_GrappleMove_vel
+      var v = PM_GrappleMove_v
       var vlen
 
       VectorScale(pml.forward, -16, v)
@@ -169465,6 +172228,11 @@
       pml.groundPlane = false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_WalkMove_wishvel = [0, 0, 0]
+    var PM_WalkMove_wishdir = [0, 0, 0]
+    var PM_WalkMove_cmd = new usercmd_t()
+
     /*
     ===================
     PM_WalkMove
@@ -169473,13 +172241,13 @@
     */
     function PM_WalkMove() {
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_WalkMove_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_WalkMove_wishdir
       var wishspeed
       var scale
-      var cmd = new usercmd_t()
+      var cmd = PM_WalkMove_cmd
       var accelerate
       var vel
       var waterScale
@@ -169630,6 +172398,10 @@
       }
     }
 
+    // JS: the vectors that C keeps on the stack, made once (see PORTING.md)
+    var PM_NoclipMove_wishvel = [0, 0, 0]
+    var PM_NoclipMove_wishdir = [0, 0, 0]
+
     /*
     ===============
     PM_NoclipMove
@@ -169642,10 +172414,10 @@
       var control
       var newspeed
       var i
-      var wishvel = [0, 0, 0]
+      var wishvel = PM_NoclipMove_wishvel
       var fmove
       var smove
-      var wishdir = [0, 0, 0]
+      var wishdir = PM_NoclipMove_wishdir
       var wishspeed
       var scale
 
@@ -169803,6 +172575,9 @@
       pm.ps.bobCycle = 0
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var PM_CorrectAllSolid_point = [0, 0, 0]
+
     /*
     =============
     PM_CorrectAllSolid
@@ -169812,7 +172587,7 @@
       var i
       var j
       var k
-      var point = [0, 0, 0]
+      var point = PM_CorrectAllSolid_point
 
       if (pm.debugLevel) {
         Com_Printf("%i:allsolid\n", c_pmove)
@@ -169863,6 +172638,10 @@
       return false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_GroundTraceMissed_trace = new trace_t()
+    var PM_GroundTraceMissed_point = [0, 0, 0]
+
     /*
     =============
     PM_GroundTraceMissed
@@ -169871,8 +172650,8 @@
     =============
     */
     function PM_GroundTraceMissed() {
-      var trace = new trace_t()
-      var point = [0, 0, 0]
+      var trace = PM_GroundTraceMissed_trace
+      var point = PM_GroundTraceMissed_point
 
       if (pm.ps.groundEntityNum !== ENTITYNUM_NONE) {
         // we just transitioned into freefall
@@ -169910,14 +172689,18 @@
       pml.walking = false
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_GroundTrace_point = [0, 0, 0]
+    var PM_GroundTrace_trace = new trace_t()
+
     /*
     =============
     PM_GroundTrace
     =============
     */
     function PM_GroundTrace() {
-      var point = [0, 0, 0]
-      var trace = new trace_t()
+      var point = PM_GroundTrace_point
+      var trace = PM_GroundTrace_trace
 
       point[0] = pm.ps.origin[0]
       point[1] = pm.ps.origin[1]
@@ -170018,13 +172801,16 @@
       PM_AddTouchEnt(trace.entityNum)
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var PM_SetWaterLevel_point = [0, 0, 0]
+
     /*
     =============
     PM_SetWaterLevel  FIXME: avoid this twice?  certainly if not moving
     =============
     */
     function PM_SetWaterLevel() {
-      var point = [0, 0, 0]
+      var point = PM_SetWaterLevel_point
       var cont
       var sample1
       var sample2
@@ -170059,6 +172845,9 @@
       }
     }
 
+    // JS: the trace that C keeps on the stack, made once (see PORTING.md)
+    var PM_CheckDuck_trace = new trace_t()
+
     /*
     ==============
     PM_CheckDuck
@@ -170067,7 +172856,7 @@
     ==============
     */
     function PM_CheckDuck() {
-      var trace = new trace_t()
+      var trace = PM_CheckDuck_trace
 
       if (pm.ps.powerups[PW_INVULNERABILITY]) {
         if (pm.ps.pm_flags & PMF_INVULEXPAND) {
@@ -170858,28 +173647,41 @@
     ==================
     */
     var MAX_CLIP_PLANES = 5
+
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_SlideMove_dir = [0, 0, 0]
+    var PM_SlideMove_planes = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var PM_SlideMove_primal_velocity = [0, 0, 0]
+    var PM_SlideMove_clipVelocity = [0, 0, 0]
+    var PM_SlideMove_trace = new trace_t()
+    var PM_SlideMove_end = [0, 0, 0]
+    var PM_SlideMove_endVelocity = [0, 0, 0]
+    var PM_SlideMove_endClipVelocity = [0, 0, 0]
+
     function PM_SlideMove(gravity) {
       var bumpcount
       var numbumps
-      var dir = [0, 0, 0]
+      var dir = PM_SlideMove_dir
       var d
       var numplanes
-      var planes = []
-      var primal_velocity = [0, 0, 0]
-      var clipVelocity = [0, 0, 0]
+      var planes = PM_SlideMove_planes
+      var primal_velocity = PM_SlideMove_primal_velocity
+      var clipVelocity = PM_SlideMove_clipVelocity
       var i
       var j
       var k
-      var trace = new trace_t()
-      var end = [0, 0, 0]
+      var trace = PM_SlideMove_trace
+      var end = PM_SlideMove_end
       var time_left
       var into
-      var endVelocity = [0, 0, 0]
-      var endClipVelocity = [0, 0, 0]
-
-      for (i = 0; i < MAX_CLIP_PLANES; i++) {
-        planes.push([0, 0, 0])
-      }
+      var endVelocity = PM_SlideMove_endVelocity
+      var endClipVelocity = PM_SlideMove_endClipVelocity
 
       numbumps = 4
 
@@ -171069,6 +173871,13 @@
       return bumpcount !== 0
     }
 
+    // JS: the locals that C keeps on the stack, made once (see PORTING.md)
+    var PM_StepSlideMove_start_o = [0, 0, 0]
+    var PM_StepSlideMove_start_v = [0, 0, 0]
+    var PM_StepSlideMove_trace = new trace_t()
+    var PM_StepSlideMove_up = [0, 0, 0]
+    var PM_StepSlideMove_down = [0, 0, 0]
+
     /*
     ==================
     PM_StepSlideMove
@@ -171076,11 +173885,11 @@
     ==================
     */
     function PM_StepSlideMove(gravity) {
-      var start_o = [0, 0, 0]
-      var start_v = [0, 0, 0]
-      var trace = new trace_t()
-      var up = [0, 0, 0]
-      var down = [0, 0, 0]
+      var start_o = PM_StepSlideMove_start_o
+      var start_v = PM_StepSlideMove_start_v
+      var trace = PM_StepSlideMove_trace
+      var up = PM_StepSlideMove_up
+      var down = PM_StepSlideMove_down
       var stepSize
       var delta
 
@@ -172984,7 +175793,9 @@
           break
       }
 
-      num = Com_sprintf("%i", value)
+      // JS: String gives what %i gives for an int, without the garbage of
+      // Com_sprintf in every frame (the strings of small numbers are cached)
+      num = String(value)
       l = num.length
       if (l > width) {
         l = width
@@ -173013,9 +175824,15 @@
 
     ================
     */
+    // JS: the refdef_t and the refEntity_t that C keeps on the stack are made
+    // once, so that the 3D icons of the status bar do not allocate every frame;
+    // both are cleared before they are used, and the renderer copies them
+    var CG_Draw3DModel_refdef = new refdef_t()
+    var CG_Draw3DModel_ent = new refEntity_t()
+
     function CG_Draw3DModel(x, y, w, h, model, skin, origin, angles) {
-      var refdef = new refdef_t()
-      var ent = new refEntity_t()
+      var refdef = CG_Draw3DModel_refdef
+      var ent = CG_Draw3DModel_ent
       var adj
 
       if (!cg_draw3dIcons.integer || !cg_drawIcons.integer) {
@@ -173064,14 +175881,19 @@
     Used for both the status bar and the scoreboard
     ================
     */
+    // JS: made once (set before they are read)
+    var CG_DrawHead_origin = [0, 0, 0]
+    var CG_DrawHead_mins = [0, 0, 0]
+    var CG_DrawHead_maxs = [0, 0, 0]
+
     function CG_DrawHead(x, y, w, h, clientNum, headAngles) {
       // eslint-disable-next-line no-shadow
       var cm
       var ci
       var len
-      var origin = [0, 0, 0]
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
+      var origin = CG_DrawHead_origin
+      var mins = CG_DrawHead_mins
+      var maxs = CG_DrawHead_maxs
 
       ci = cgs.clientinfo[clientNum]
 
@@ -173175,8 +175997,11 @@
     ================
     */
 
+    // JS: made once (cleared before it is read)
+    var CG_DrawStatusBarHead_angles = [0, 0, 0]
+
     function CG_DrawStatusBarHead(x) {
-      var angles = [0, 0, 0]
+      var angles = CG_DrawStatusBarHead_angles
       var size
       var stretch
       var frac
@@ -173275,23 +176100,30 @@
 
     ================
     */
+    // JS: the vectors that C keeps on the stack are made once (each one is set
+    // before it is read); colors is static in C
+    var CG_DrawStatusBar_hcolor = [0, 0, 0, 0]
+    var CG_DrawStatusBar_angles = [0, 0, 0]
+    var CG_DrawStatusBar_origin = [0, 0, 0]
+    var CG_DrawStatusBar_colors = [
+      //    { 0.2, 1.0, 0.2, 1.0 } , { 1.0, 0.2, 0.2, 1.0 }, {0.5, 0.5, 0.5, 1} };
+      [1.0, 0.69, 0.0, 1.0], // normal
+      [1.0, 0.2, 0.2, 1.0], // low health
+      [0.5, 0.5, 0.5, 1.0], // weapon firing
+      [1.0, 1.0, 1.0, 1.0], // health > 100
+    ]
+
     function CG_DrawStatusBar() {
       var color
       var cent
       var ps
       var value
-      var hcolor = [0, 0, 0, 0]
-      var angles = [0, 0, 0]
-      var origin = [0, 0, 0]
+      var hcolor = CG_DrawStatusBar_hcolor
+      var angles = CG_DrawStatusBar_angles
+      var origin = CG_DrawStatusBar_origin
       var icon
 
-      var colors = [
-        //    { 0.2, 1.0, 0.2, 1.0 } , { 1.0, 0.2, 0.2, 1.0 }, {0.5, 0.5, 0.5, 1} };
-        [1.0, 0.69, 0.0, 1.0], // normal
-        [1.0, 0.2, 0.2, 1.0], // low health
-        [0.5, 0.5, 0.5, 1.0], // weapon firing
-        [1.0, 1.0, 1.0, 1.0], // health > 100
-      ]
+      var colors = CG_DrawStatusBar_colors
 
       if (cg_drawStatus.integer === 0) {
         return
@@ -173456,10 +176288,13 @@
 
     ================
     */
+    // JS: made once (set before it is read)
+    var CG_DrawAttacker_angles = [0, 0, 0]
+
     function CG_DrawAttacker(y) {
       var t
       var size
-      var angles = [0, 0, 0]
+      var angles = CG_DrawAttacker_angles
       var info
       var name
       var clientNum
@@ -173883,6 +176718,9 @@
     Draw the small two score display
     =================
     */
+    // JS: made once (set before it is read)
+    var CG_DrawScores_color = [0, 0, 0, 0]
+
     function CG_DrawScores(y) {
       var s
       var s1
@@ -173891,7 +176729,7 @@
       var x
       var w
       var v
-      var color = [0, 0, 0, 0]
+      var color = CG_DrawScores_color
       var y1
       var item
       var spectator
@@ -174046,9 +176884,30 @@
     CG_DrawPowerups
     ================
     */
+    // JS: the arrays that C keeps on the stack are made once (an element is
+    // set before it is read); colors is static in C
+    var CG_DrawPowerups_sorted = []
+    var CG_DrawPowerups_sortedTime = []
+    var CG_DrawPowerups_modulate = [0, 0, 0, 0]
+    var CG_DrawPowerups_colors = [
+      [0.2, 1.0, 0.2, 1.0],
+      [1.0, 0.2, 0.2, 1.0],
+    ]
+
+    CG_AllocDrawPowerupsArrays()
+
+    // JS: fills the arrays above
+    function CG_AllocDrawPowerupsArrays() {
+      var i
+      for (i = 0; i < MAX_POWERUPS; i++) {
+        CG_DrawPowerups_sorted.push(0)
+        CG_DrawPowerups_sortedTime.push(0)
+      }
+    }
+
     function CG_DrawPowerups(y) {
-      var sorted = []
-      var sortedTime = []
+      var sorted = CG_DrawPowerups_sorted
+      var sortedTime = CG_DrawPowerups_sortedTime
       var i
       var j
       var k
@@ -174060,16 +176919,8 @@
       var color
       var size
       var f
-      var modulate = [0, 0, 0, 0]
-      var colors = [
-        [0.2, 1.0, 0.2, 1.0],
-        [1.0, 0.2, 0.2, 1.0],
-      ]
-
-      for (i = 0; i < MAX_POWERUPS; i++) {
-        sorted.push(0)
-        sortedTime.push(0)
-      }
+      var modulate = CG_DrawPowerups_modulate
+      var colors = CG_DrawPowerups_colors
 
       ps = cg.snap.ps
 
@@ -174489,11 +177340,15 @@
     Should we draw something differnet for long lag vs no packets?
     ==============
     */
+    // JS: made once; the user command asked for is never too old for
+    // trap_GetUserCmd, which sets all of it
+    var CG_DrawDisconnect_cmd = new usercmd_t()
+
     function CG_DrawDisconnect() {
       var x
       var y
       var cmdNum
-      var cmd = new usercmd_t()
+      var cmd = CG_DrawDisconnect_cmd
       var s
       var w
 
@@ -174801,6 +177656,9 @@
     CG_DrawCrosshair
     =================
     */
+    // JS: made once (set before it is read)
+    var CG_DrawCrosshair_hcolor = [0, 0, 0, 0]
+
     function CG_DrawCrosshair() {
       var w
       var h
@@ -174809,7 +177667,7 @@
       var x
       var y
       var ca
-      var hcolor = [0, 0, 0, 0]
+      var hcolor = CG_DrawCrosshair_hcolor
       var adj
 
       if (!cg_drawCrosshair.integer) {
@@ -174954,10 +177812,15 @@
     CG_ScanForCrosshairEntity
     =================
     */
+    // JS: made once (set before they are read)
+    var CG_ScanForCrosshairEntity_trace = new trace_t()
+    var CG_ScanForCrosshairEntity_start = [0, 0, 0]
+    var CG_ScanForCrosshairEntity_end = [0, 0, 0]
+
     function CG_ScanForCrosshairEntity() {
-      var trace = new trace_t()
-      var start = [0, 0, 0]
-      var end = [0, 0, 0]
+      var trace = CG_ScanForCrosshairEntity_trace
+      var start = CG_ScanForCrosshairEntity_start
+      var end = CG_ScanForCrosshairEntity_end
       var content
 
       VectorCopy(cg.refdef.vieworg, start)
@@ -175488,14 +178351,21 @@
     ================
     */
     // JS: C adjusts *x, *y, *w and *h in place; here they are passed by value
-    // and the adjusted values are returned as { x, y, w, h }
+    // and the adjusted values are returned as { x, y, w, h }, an object made
+    // once (every caller reads it at once)
+    var CG_AdjustFrom640_adj = { x: 0, y: 0, w: 0, h: 0 }
+
     function CG_AdjustFrom640(x, y, w, h) {
       // scale for screen sizes
       x = x * cgs.screenXScale
       y = y * cgs.screenYScale
       w = w * cgs.screenXScale
       h = h * cgs.screenYScale
-      return { x: x, y: y, w: w, h: h }
+      CG_AdjustFrom640_adj.x = x
+      CG_AdjustFrom640_adj.y = y
+      CG_AdjustFrom640_adj.w = w
+      CG_AdjustFrom640_adj.h = h
+      return CG_AdjustFrom640_adj
     }
 
     /*
@@ -175661,6 +178531,9 @@
     Coordinates are at 640 by 480 virtual resolution
     ==================
     */
+    // JS: made once (set before it is read; the renderer copies the color)
+    var CG_DrawStringExt_color = [0, 0, 0, 0]
+
     // JS: s is an index into string; the int arguments are truncated like C does
     function CG_DrawStringExt(
       x,
@@ -175673,7 +178546,7 @@
       charHeight,
       maxChars
     ) {
-      var color = [0, 0, 0, 0]
+      var color = CG_DrawStringExt_color
       var s
       var xx
       var cnt
@@ -175733,8 +178606,11 @@
       trap_R_SetColor(null)
     }
 
+    // JS: made once (set before it is read, and only read by CG_DrawStringExt)
+    var CG_DrawBigString_color = [0, 0, 0, 0]
+
     function CG_DrawBigString(x, y, s, alpha) {
-      var color = [0, 0, 0, 0]
+      var color = CG_DrawBigString_color
 
       color[0] = 1.0
       color[1] = 1.0
@@ -175747,8 +178623,11 @@
       CG_DrawStringExt(x, y, s, color, true, true, BIGCHAR_WIDTH, BIGCHAR_HEIGHT, 0)
     }
 
+    // JS: made once, as in CG_DrawBigString
+    var CG_DrawSmallString_color = [0, 0, 0, 0]
+
     function CG_DrawSmallString(x, y, s, alpha) {
-      var color = [0, 0, 0, 0]
+      var color = CG_DrawSmallString_color
 
       color[0] = 1.0
       color[1] = 1.0
@@ -177052,9 +179931,13 @@
     tag location
     ======================
     */
+    // JS: the orientation that C keeps on the stack is made once, so that the
+    // models on tags do not allocate every frame; trap_R_LerpTag sets all of it
+    var CG_PositionEntityOnTag_lerped = new orientation_t()
+
     function CG_PositionEntityOnTag(entity, parent, parentModel, tagName) {
       var i
-      var lerped = new orientation_t()
+      var lerped = CG_PositionEntityOnTag_lerped
 
       // lerp the tag
       trap_R_LerpTag(
@@ -177085,14 +179968,19 @@
     tag location
     ======================
     */
+    // JS: made once, as in CG_PositionEntityOnTag; MatrixMultiply sets all of
+    // tempAxis
+    var CG_PositionRotatedEntityOnTag_lerped = new orientation_t()
+    var CG_PositionRotatedEntityOnTag_tempAxis = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+
     function CG_PositionRotatedEntityOnTag(entity, parent, parentModel, tagName) {
       var i
-      var lerped = new orientation_t()
-      var tempAxis = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
+      var lerped = CG_PositionRotatedEntityOnTag_lerped
+      var tempAxis = CG_PositionRotatedEntityOnTag_tempAxis
 
       //AxisClear( entity->axis );
       // lerp the tag
@@ -177131,8 +180019,11 @@
     Also called by event processing code
     ======================
     */
+    // JS: made once (the sound system copies the origin)
+    var CG_SetEntitySoundPosition_origin = [0, 0, 0]
+
     function CG_SetEntitySoundPosition(cent) {
-      var origin = [0, 0, 0]
+      var origin = CG_SetEntitySoundPosition_origin
       var v
 
       if (cent.currentState.solid === SOLID_BMODEL) {
@@ -177197,8 +180088,14 @@
     CG_General
     ==================
     */
+    // JS: the refEntity_t that C keeps on the stack is made once, so that the
+    // entities of every frame do not allocate; it is cleared before it is used,
+    // and trap_R_AddRefEntityToScene copies it. The same holds for the other
+    // refEntity_t made once in the cgame (CG_Item, CG_Missile, CG_Player...)
+    var CG_General_ent = new refEntity_t()
+
     function CG_General(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_General_ent
       var s1
 
       s1 = cent.currentState
@@ -177271,8 +180168,15 @@
     CG_Item
     ==================
     */
+    // JS: made once, as in CG_General; angles and spinAngles are set before
+    // they are read
+    var CG_Item_ent = new refEntity_t()
+    var CG_Item_barrel = new refEntity_t()
+    var CG_Item_angles = [0, 0, 0]
+    var CG_Item_spinAngles = [0, 0, 0]
+
     function CG_Item(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_Item_ent
       var es
       var item
       var msec
@@ -177281,8 +180185,8 @@
       var wi
       var ci
       var barrel
-      var angles = [0, 0, 0]
-      var spinAngles = [0, 0, 0]
+      var angles = CG_Item_angles
+      var spinAngles = CG_Item_spinAngles
 
       es = cent.currentState
       if (es.modelindex >= bg_numItems) {
@@ -177392,7 +180296,7 @@
       trap_R_AddRefEntityToScene(ent)
 
       if (item.giType === IT_WEAPON && wi && wi.barrelModel) {
-        barrel = new refEntity_t()
+        barrel = CG_Item_barrel
 
         refEntity_clear(barrel)
 
@@ -177447,12 +180351,17 @@
     CG_Missile
     ===============
     */
+    // JS: made once, as in CG_General; BG_EvaluateTrajectoryDelta sets all of
+    // velocity, and the sound system copies it
+    var CG_Missile_ent = new refEntity_t()
+    var CG_Missile_velocity = [0, 0, 0]
+
     function CG_Missile(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_Missile_ent
       var s1
       var weapon
       //  int  col;
-      var velocity = [0, 0, 0]
+      var velocity = CG_Missile_velocity
 
       s1 = cent.currentState
       if (s1.weapon >= WP_NUM_WEAPONS) {
@@ -177551,8 +180460,11 @@
     This is called when the grapple is sitting up against the wall
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_Grapple_ent = new refEntity_t()
+
     function CG_Grapple(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_Grapple_ent
       var s1
       var weapon
 
@@ -177591,8 +180503,11 @@
     CG_Mover
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_Mover_ent = new refEntity_t()
+
     function CG_Mover(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_Mover_ent
       var s1
 
       s1 = cent.currentState
@@ -177633,8 +180548,11 @@
     Also called as an event
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_Beam_ent = new refEntity_t()
+
     function CG_Beam(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_Beam_ent
       var s1
 
       s1 = cent.currentState
@@ -177657,8 +180575,11 @@
     CG_Portal
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_Portal_ent = new refEntity_t()
+
     function CG_Portal(cent) {
-      var ent = new refEntity_t()
+      var ent = CG_Portal_ent
       var s1
 
       s1 = cent.currentState
@@ -177714,8 +180635,11 @@
     CG_RotatePoint
     ================
     */
+    // JS: made once (set before it is read)
+    var CG_RotatePoint_tvec = [0, 0, 0]
+
     function CG_RotatePoint(point, matrix) {
-      var tvec = [0, 0, 0]
+      var tvec = CG_RotatePoint_tvec
 
       VectorCopy(point, tvec)
       point[0] = DotProduct(matrix[0], tvec)
@@ -177730,6 +180654,29 @@
     Also called by client movement prediction code
     =========================
     */
+    // JS: the vectors and matrices that C keeps on the stack are made once, so
+    // that the entities and the prediction do not allocate every frame; each one
+    // is set before it is read
+    var CG_AdjustPositionForMover_oldOrigin = [0, 0, 0]
+    var CG_AdjustPositionForMover_origin = [0, 0, 0]
+    var CG_AdjustPositionForMover_deltaOrigin = [0, 0, 0]
+    var CG_AdjustPositionForMover_oldAngles = [0, 0, 0]
+    var CG_AdjustPositionForMover_angles = [0, 0, 0]
+    var CG_AdjustPositionForMover_deltaAngles = [0, 0, 0]
+    var CG_AdjustPositionForMover_matrix = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var CG_AdjustPositionForMover_transpose = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var CG_AdjustPositionForMover_org = [0, 0, 0]
+    var CG_AdjustPositionForMover_org2 = [0, 0, 0]
+    var CG_AdjustPositionForMover_move2 = [0, 0, 0]
+
     // JS: the C argument "in" is called in_ (in is a reserved word); in_ and out
     // may be the same array, like in C
     function CG_AdjustPositionForMover(
@@ -177742,25 +180689,17 @@
       angles_out
     ) {
       var cent
-      var oldOrigin = [0, 0, 0]
-      var origin = [0, 0, 0]
-      var deltaOrigin = [0, 0, 0]
-      var oldAngles = [0, 0, 0]
-      var angles = [0, 0, 0]
-      var deltaAngles = [0, 0, 0]
-      var matrix = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
-      var transpose = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
-      var org = [0, 0, 0]
-      var org2 = [0, 0, 0]
-      var move2 = [0, 0, 0]
+      var oldOrigin = CG_AdjustPositionForMover_oldOrigin
+      var origin = CG_AdjustPositionForMover_origin
+      var deltaOrigin = CG_AdjustPositionForMover_deltaOrigin
+      var oldAngles = CG_AdjustPositionForMover_oldAngles
+      var angles = CG_AdjustPositionForMover_angles
+      var deltaAngles = CG_AdjustPositionForMover_deltaAngles
+      var matrix = CG_AdjustPositionForMover_matrix
+      var transpose = CG_AdjustPositionForMover_transpose
+      var org = CG_AdjustPositionForMover_org
+      var org2 = CG_AdjustPositionForMover_org2
+      var move2 = CG_AdjustPositionForMover_move2
 
       if (moverNum <= 0 || moverNum >= ENTITYNUM_MAX_NORMAL) {
         VectorCopy(in_, out)
@@ -177802,9 +180741,13 @@
     CG_InterpolateEntityPosition
     =============================
     */
+    // JS: made once (set before they are read)
+    var CG_InterpolateEntityPosition_current = [0, 0, 0]
+    var CG_InterpolateEntityPosition_next = [0, 0, 0]
+
     function CG_InterpolateEntityPosition(cent) {
-      var current = [0, 0, 0]
-      var next = [0, 0, 0]
+      var current = CG_InterpolateEntityPosition_current
+      var next = CG_InterpolateEntityPosition_next
       var f
 
       // it would be an internal error to find an entity that interpolates without
@@ -177888,8 +180831,11 @@
     CG_TeamBase
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_TeamBase_model = new refEntity_t()
+
     function CG_TeamBase(cent) {
-      var model = new refEntity_t()
+      var model = CG_TeamBase_model
       if (cgs.gametype === GT_CTF) {
         // show the flag base
         refEntity_clear(model)
@@ -179774,11 +182720,14 @@
     Leave expanding blood puffs behind gibs
     ================
     */
+    // JS: made once (set before it is read; CG_SmokePuff copies it)
+    var CG_BloodTrail_newOrigin = [0, 0, 0]
+
     function CG_BloodTrail(le) {
       var t
       var t2
       var step
-      var newOrigin = [0, 0, 0]
+      var newOrigin = CG_BloodTrail_newOrigin
       var blood
 
       step = 150
@@ -179891,8 +182840,11 @@
     CG_ReflectVelocity
     ================
     */
+    // JS: made once (set before it is read)
+    var CG_ReflectVelocity_velocity = [0, 0, 0]
+
     function CG_ReflectVelocity(le, trace) {
-      var velocity = [0, 0, 0]
+      var velocity = CG_ReflectVelocity_velocity
       var dot
       var hitTime
 
@@ -179925,12 +182877,19 @@
     CG_AddFragment
     ================
     */
+    // JS: the trace and the vectors that C keeps on the stack are made once, so
+    // that the gibs and the brass do not allocate every frame; each one is set
+    // before it is read
+    var CG_AddFragment_newOrigin = [0, 0, 0]
+    var CG_AddFragment_trace = new trace_t()
+    var CG_AddFragment_angles = [0, 0, 0]
+
     function CG_AddFragment(le) {
-      var newOrigin = [0, 0, 0]
-      var trace = new trace_t()
+      var newOrigin = CG_AddFragment_newOrigin
+      var trace = CG_AddFragment_trace
       var t
       var oldZ
-      var angles = [0, 0, 0]
+      var angles = CG_AddFragment_angles
 
       if (le.pos.trType === TR_STATIONARY) {
         // sink into the ground if near the removal time
@@ -180035,11 +182994,14 @@
     CG_AddMoveScaleFade
     ==================
     */
+    // JS: made once (set before it is read)
+    var CG_AddMoveScaleFade_delta = [0, 0, 0]
+
     function CG_AddMoveScaleFade(le) {
       // eslint-disable-next-line no-shadow
       var re
       var c
-      var delta = [0, 0, 0]
+      var delta = CG_AddMoveScaleFade_delta
       var len
 
       re = le.refEntity
@@ -180081,11 +183043,14 @@
     There are often many of these, so it needs to be simple.
     ===================
     */
+    // JS: made once (set before it is read)
+    var CG_AddScaleFade_delta = [0, 0, 0]
+
     function CG_AddScaleFade(le) {
       // eslint-disable-next-line no-shadow
       var re
       var c
-      var delta = [0, 0, 0]
+      var delta = CG_AddScaleFade_delta
       var len
 
       re = le.refEntity
@@ -180118,11 +183083,14 @@
     There are often 100+ of these, so it needs to be simple.
     =================
     */
+    // JS: made once (set before it is read)
+    var CG_AddFallScaleFade_delta = [0, 0, 0]
+
     function CG_AddFallScaleFade(le) {
       // eslint-disable-next-line no-shadow
       var re
       var c
-      var delta = [0, 0, 0]
+      var delta = CG_AddFallScaleFade_delta
       var len
 
       re = le.refEntity
@@ -180186,9 +183154,12 @@
     CG_AddSpriteExplosion
     ================
     */
+    // JS: made once; refEntity_copy sets all of it
+    var CG_AddSpriteExplosion_re = new refEntity_t()
+
     function CG_AddSpriteExplosion(le) {
       // eslint-disable-next-line no-shadow
-      var re = new refEntity_t()
+      var re = CG_AddSpriteExplosion_re
       var c
       var light
 
@@ -180235,19 +183206,28 @@
     */
     var NUMBER_SIZE = 8
 
+    // JS: the vectors and digits that C keeps on the stack are made once (each
+    // one is set before it is read; up is never written)
+    var CG_AddScorePlum_origin = [0, 0, 0]
+    var CG_AddScorePlum_delta = [0, 0, 0]
+    var CG_AddScorePlum_dir = [0, 0, 0]
+    var CG_AddScorePlum_vec = [0, 0, 0]
+    var CG_AddScorePlum_up = [0, 0, 1]
+    var CG_AddScorePlum_digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
     function CG_AddScorePlum(le) {
       // eslint-disable-next-line no-shadow
       var re
-      var origin = [0, 0, 0]
-      var delta = [0, 0, 0]
-      var dir = [0, 0, 0]
-      var vec = [0, 0, 0]
-      var up = [0, 0, 1]
+      var origin = CG_AddScorePlum_origin
+      var delta = CG_AddScorePlum_delta
+      var dir = CG_AddScorePlum_dir
+      var vec = CG_AddScorePlum_vec
+      var up = CG_AddScorePlum_up
       var c
       var len
       var i
       var score
-      var digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      var digits = CG_AddScorePlum_digits
       var numdigits
       var negative
 
@@ -181961,10 +184941,25 @@
     var MAX_MARK_POINTS = 384
 
     // JS: the fragment, point and vertex arrays that C keeps on the stack are
-    // allocated once, so that shadow marks do not allocate every frame
+    // allocated once, so that shadow marks do not allocate every frame; so are
+    // its vectors (each one is set before it is read)
     var CG_ImpactMark_markFragments = []
     var CG_ImpactMark_markPoints = []
     var CG_ImpactMark_verts = []
+    var CG_ImpactMark_axis = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var CG_ImpactMark_originalPoints = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    var CG_ImpactMark_colors = [0, 0, 0, 0]
+    var CG_ImpactMark_projection = [0, 0, 0]
+    var CG_ImpactMark_delta = [0, 0, 0]
 
     CG_AllocImpactMarkArrays()
 
@@ -181995,30 +184990,21 @@
       radius,
       temporary
     ) {
-      var axis = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
+      var axis = CG_ImpactMark_axis
       var texCoordScale
-      var originalPoints = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
-      var colors = [0, 0, 0, 0]
+      var originalPoints = CG_ImpactMark_originalPoints
+      var colors = CG_ImpactMark_colors
       var i
       var j
       var numFragments
       var markFragments = CG_ImpactMark_markFragments
       var mf
       var markPoints = CG_ImpactMark_markPoints
-      var projection = [0, 0, 0]
+      var projection = CG_ImpactMark_projection
       var v
       var verts = CG_ImpactMark_verts
       var mark
-      var delta = [0, 0, 0]
+      var delta = CG_ImpactMark_delta
 
       if (!cg_addMarks.integer) {
         return
@@ -185783,19 +188769,29 @@
     ===============
     */
     // JS: the six int and float outputs of C are returned as
-    // { legsOld, legs, legsBackLerp, torsoOld, torso, torsoBackLerp }
+    // { legsOld, legs, legsBackLerp, torsoOld, torso, torsoBackLerp }, an object
+    // made once (CG_Player reads it at once): set to 0 here, as before
+    var CG_PlayerAnimation_out = {
+      legsOld: 0,
+      legs: 0,
+      legsBackLerp: 0,
+      torsoOld: 0,
+      torso: 0,
+      torsoBackLerp: 0,
+    }
+
     function CG_PlayerAnimation(cent) {
       var ci
       var clientNum
       var speedScale
-      var out = {
-        legsOld: 0,
-        legs: 0,
-        legsBackLerp: 0,
-        torsoOld: 0,
-        torso: 0,
-        torsoBackLerp: 0,
-      }
+      var out = CG_PlayerAnimation_out
+
+      out.legsOld = 0
+      out.legs = 0
+      out.legsBackLerp = 0
+      out.torsoOld = 0
+      out.torso = 0
+      out.torsoBackLerp = 0
 
       clientNum = cent.currentState.clientNum
 
@@ -185848,7 +188844,10 @@
     ==================
     */
     // JS: angle and swinging are passed by value and their new values are
-    // returned as { angle, swinging }
+    // returned as { angle, swinging }, an object made once (each caller reads it
+    // at once)
+    var CG_SwingAngles_result = { angle: 0, swinging: false }
+
     function CG_SwingAngles(
       destination,
       swingTolerance,
@@ -185870,7 +188869,9 @@
       }
 
       if (!swinging) {
-        return { angle: angle, swinging: swinging }
+        CG_SwingAngles_result.angle = angle
+        CG_SwingAngles_result.swinging = swinging
+        return CG_SwingAngles_result
       }
 
       // modify the speed depending on the delta
@@ -185909,7 +188910,9 @@
       } else if (swing < -clampTolerance) {
         angle = AngleMod(destination + (clampTolerance - 1))
       }
-      return { angle: angle, swinging: swinging }
+      CG_SwingAngles_result.angle = angle
+      CG_SwingAngles_result.swinging = swinging
+      return CG_SwingAngles_result
     }
 
     /*
@@ -185949,23 +188952,33 @@
       if < 45 degrees, also show in torso
     ===============
     */
+    // JS: the vectors and the axis that C keeps on the stack are made once, so
+    // that the players do not allocate every frame; each one is set before it
+    // is read. movementOffsets is static in C
+    var CG_PlayerAngles_legsAngles = [0, 0, 0]
+    var CG_PlayerAngles_torsoAngles = [0, 0, 0]
+    var CG_PlayerAngles_headAngles = [0, 0, 0]
+    var CG_PlayerAngles_movementOffsets = [0, 22, 45, -22, 0, 22, -45, -22]
+    var CG_PlayerAngles_velocity = [0, 0, 0]
+    var CG_PlayerAngles_axis = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+
     function CG_PlayerAngles(cent, legs, torso, head) {
-      var legsAngles = [0, 0, 0]
-      var torsoAngles = [0, 0, 0]
-      var headAngles = [0, 0, 0]
+      var legsAngles = CG_PlayerAngles_legsAngles
+      var torsoAngles = CG_PlayerAngles_torsoAngles
+      var headAngles = CG_PlayerAngles_headAngles
       var dest
-      var movementOffsets = [0, 22, 45, -22, 0, 22, -45, -22]
-      var velocity = [0, 0, 0]
+      var movementOffsets = CG_PlayerAngles_movementOffsets
+      var velocity = CG_PlayerAngles_velocity
       var speed
       var dir
       var clientNum
       var ci
       var swing
-      var axis = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
+      var axis = CG_PlayerAngles_axis
       var side
 
       VectorCopy(cent.lerpAngles, headAngles)
@@ -186099,9 +189112,12 @@
     CG_HasteTrail
     ===============
     */
+    // JS: made once (CG_SmokePuff copies it)
+    var CG_HasteTrail_origin = [0, 0, 0]
+
     function CG_HasteTrail(cent) {
       var smoke
-      var origin = [0, 0, 0]
+      var origin = CG_HasteTrail_origin
       var anim
 
       if (cent.trailTime > cg.time) {
@@ -186370,9 +189386,12 @@
     Float a sprite over the player's head
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_PlayerFloatSprite_ent = new refEntity_t()
+
     function CG_PlayerFloatSprite(cent, shader) {
       var rf
-      var ent = new refEntity_t()
+      var ent = CG_PlayerFloatSprite_ent
 
       if (
         cent.currentState.number === cg.snap.ps.clientNum &&
@@ -186470,24 +189489,41 @@
     ===============
     */
     var SHADOW_DISTANCE = 128
+
+    // JS: the trace and the vectors that C keeps on the stack are made once (each
+    // one is set before it is read, mins and maxs are never written), and so is
+    // the object returned (CG_Player reads it at once)
+    var CG_PlayerShadow_end = [0, 0, 0]
+    var CG_PlayerShadow_mins = [-15, -15, 0]
+    var CG_PlayerShadow_maxs = [15, 15, 2]
+    var CG_PlayerShadow_trace = new trace_t()
+    var CG_PlayerShadow_result = { shadow: false, shadowPlane: 0 }
+
+    // JS: returns the result of CG_PlayerShadow
+    function CG_PlayerShadow_Return(shadow, shadowPlane) {
+      CG_PlayerShadow_result.shadow = shadow
+      CG_PlayerShadow_result.shadowPlane = shadowPlane
+      return CG_PlayerShadow_result
+    }
+
     // JS: returns { shadow, shadowPlane }, the qboolean and the float output of C
     function CG_PlayerShadow(cent) {
-      var end = [0, 0, 0]
-      var mins = [-15, -15, 0]
-      var maxs = [15, 15, 2]
-      var trace = new trace_t()
+      var end = CG_PlayerShadow_end
+      var mins = CG_PlayerShadow_mins
+      var maxs = CG_PlayerShadow_maxs
+      var trace = CG_PlayerShadow_trace
       var alpha
       var shadowPlane
 
       shadowPlane = 0
 
       if (cg_shadows.integer === 0) {
-        return { shadow: false, shadowPlane: shadowPlane }
+        return CG_PlayerShadow_Return(false, shadowPlane)
       }
 
       // no shadows when invisible
       if (cent.currentState.powerups & (1 << PW_INVIS)) {
-        return { shadow: false, shadowPlane: shadowPlane }
+        return CG_PlayerShadow_Return(false, shadowPlane)
       }
 
       // send a trace down from the player to the ground
@@ -186498,14 +189534,14 @@
 
       // no shadow if too high
       if (trace.fraction === 1.0 || trace.startsolid || trace.allsolid) {
-        return { shadow: false, shadowPlane: shadowPlane }
+        return CG_PlayerShadow_Return(false, shadowPlane)
       }
 
       shadowPlane = trace.endpos[2] + 1
 
       if (cg_shadows.integer !== 1) {
         // no mark for stencil or projection shadows
-        return { shadow: true, shadowPlane: shadowPlane }
+        return CG_PlayerShadow_Return(true, shadowPlane)
       }
 
       // fade the shadow out with height
@@ -186530,7 +189566,7 @@
         true
       )
 
-      return { shadow: true, shadowPlane: shadowPlane }
+      return CG_PlayerShadow_Return(true, shadowPlane)
     }
 
     /*
@@ -186540,17 +189576,25 @@
     Draw a mark at the water surface
     ===============
     */
+    // JS: the trace, the vectors and the vertexes that C keeps on the stack are
+    // made once (each one is set before it is read; trap_R_AddPolyToScene copies
+    // the vertexes)
+    var CG_PlayerSplash_start = [0, 0, 0]
+    var CG_PlayerSplash_end = [0, 0, 0]
+    var CG_PlayerSplash_trace = new trace_t()
+    var CG_PlayerSplash_verts = [
+      new polyVert_t(),
+      new polyVert_t(),
+      new polyVert_t(),
+      new polyVert_t(),
+    ]
+
     function CG_PlayerSplash(cent) {
-      var start = [0, 0, 0]
-      var end = [0, 0, 0]
-      var trace = new trace_t()
+      var start = CG_PlayerSplash_start
+      var end = CG_PlayerSplash_end
+      var trace = CG_PlayerSplash_trace
       var contents
-      var verts = [
-        new polyVert_t(),
-        new polyVert_t(),
-        new polyVert_t(),
-        new polyVert_t(),
-      ]
+      var verts = CG_PlayerSplash_verts
 
       if (!cg_shadows.integer) {
         return
@@ -186736,11 +189780,16 @@
     CG_Player
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_Player_legs = new refEntity_t()
+    var CG_Player_torso = new refEntity_t()
+    var CG_Player_head = new refEntity_t()
+
     function CG_Player(cent) {
       var ci
-      var legs = new refEntity_t()
-      var torso = new refEntity_t()
-      var head = new refEntity_t()
+      var legs = CG_Player_legs
+      var torso = CG_Player_torso
+      var head = CG_Player_head
       var clientNum
       var renderfx
       var shadow
@@ -187565,19 +190614,28 @@
 
     ====================
     */
+    // JS: the trace and the vectors that C keeps on the stack are made once, so
+    // that the traces of the prediction do not allocate; the function does not
+    // call itself, and each one is set before it is read
+    var CG_ClipMoveToEntities_trace = new trace_t()
+    var CG_ClipMoveToEntities_bmins = [0, 0, 0]
+    var CG_ClipMoveToEntities_bmaxs = [0, 0, 0]
+    var CG_ClipMoveToEntities_origin = [0, 0, 0]
+    var CG_ClipMoveToEntities_angles = [0, 0, 0]
+
     // eslint-disable-next-line no-shadow
     function CG_ClipMoveToEntities(start, mins, maxs, end, skipNumber, mask, tr) {
       var i
       var x
       var zd
       var zu
-      var trace = new trace_t()
+      var trace = CG_ClipMoveToEntities_trace
       var ent
       var cmodel
-      var bmins = [0, 0, 0]
-      var bmaxs = [0, 0, 0]
-      var origin = [0, 0, 0]
-      var angles = [0, 0, 0]
+      var bmins = CG_ClipMoveToEntities_bmins
+      var bmaxs = CG_ClipMoveToEntities_bmaxs
+      var origin = CG_ClipMoveToEntities_origin
+      var angles = CG_ClipMoveToEntities_angles
       var cent
 
       for (i = 0; i < cg_numSolidEntities; i++) {
@@ -187640,8 +190698,12 @@
     CG_Trace
     ================
     */
+    // JS: made once, as the trace of CG_ClipMoveToEntities; trap_CM_BoxTrace
+    // sets all of it
+    var CG_Trace_t = new trace_t()
+
     function CG_Trace(result, start, mins, maxs, end, skipNumber, mask) {
-      var t = new trace_t()
+      var t = CG_Trace_t
 
       trap_CM_BoxTrace(t, start, end, mins, maxs, 0, mask)
       t.entityNum = t.fraction !== 1.0 ? ENTITYNUM_WORLD : ENTITYNUM_NONE
@@ -187845,9 +190907,12 @@
     Predict push triggers and items
     =========================
     */
+    // JS: made once, as the trace of CG_ClipMoveToEntities
+    var CG_TouchTriggerPrediction_trace = new trace_t()
+
     function CG_TouchTriggerPrediction() {
       var i
-      var trace = new trace_t()
+      var trace = CG_TouchTriggerPrediction_trace
       var ent
       var cmodel
       var cent
@@ -187939,17 +191004,29 @@
     to ease the jerk.
     =================
     */
+    // JS: the player state, the commands and the vectors that C keeps on the
+    // stack are made once, so that the prediction does not allocate every
+    // frame; each one is set before it is read (the user commands asked for are
+    // never too old for trap_GetUserCmd), and CG_TransitionPlayerState keeps no
+    // reference to the old player state
+    var CG_PredictPlayerState_oldPlayerState = new playerState_t()
+    var CG_PredictPlayerState_oldestCmd = new usercmd_t()
+    var CG_PredictPlayerState_latestCmd = new usercmd_t()
+    var CG_PredictPlayerState_delta = [0, 0, 0]
+    var CG_PredictPlayerState_adjusted = [0, 0, 0]
+    var CG_PredictPlayerState_new_angles = [0, 0, 0]
+
     function CG_PredictPlayerState() {
       var cmdNum
       var current
-      var oldPlayerState = new playerState_t()
+      var oldPlayerState = CG_PredictPlayerState_oldPlayerState
       var moved
-      var oldestCmd = new usercmd_t()
-      var latestCmd = new usercmd_t()
-      var delta = [0, 0, 0]
+      var oldestCmd = CG_PredictPlayerState_oldestCmd
+      var latestCmd = CG_PredictPlayerState_latestCmd
+      var delta = CG_PredictPlayerState_delta
       var len
-      var adjusted = [0, 0, 0]
-      var new_angles = [0, 0, 0]
+      var adjusted = CG_PredictPlayerState_adjusted
+      var new_angles = CG_PredictPlayerState_new_angles
       var t
       var f
 
@@ -190265,6 +193342,9 @@
 
     ===============
     */
+    // JS: made once (set before it is read)
+    var CG_OffsetFirstPersonView_predictedVelocity = [0, 0, 0]
+
     function CG_OffsetFirstPersonView() {
       var origin
       var angles
@@ -190273,7 +193353,7 @@
       var delta
       var speed
       var f
-      var predictedVelocity = [0, 0, 0]
+      var predictedVelocity = CG_OffsetFirstPersonView_predictedVelocity
       var timeDelta
 
       if (cg.snap.ps.pm_type === PM_INTERMISSION) {
@@ -190490,10 +193570,13 @@
 
     ===============
     */
+    // JS: made once, as in CG_General
+    var CG_DamageBlendBlob_ent = new refEntity_t()
+
     function CG_DamageBlendBlob() {
       var t
       var maxTime
-      var ent = new refEntity_t()
+      var ent = CG_DamageBlendBlob_ent
 
       if (!cg_blood.integer) {
         return
@@ -191153,16 +194236,23 @@
     CG_RocketTrail
     ==========================
     */
+    // JS: the vectors that C keeps on the stack are made once, so that the
+    // missiles in flight do not allocate every frame; each one is set before it
+    // is read, and CG_SmokePuff and CG_BubbleTrail copy them
+    var CG_RocketTrail_origin = [0, 0, 0]
+    var CG_RocketTrail_lastPos = [0, 0, 0]
+    var CG_RocketTrail_up = [0, 0, 0]
+
     function CG_RocketTrail(ent, wi) {
       var step
-      var origin = [0, 0, 0]
-      var lastPos = [0, 0, 0]
+      var origin = CG_RocketTrail_origin
+      var lastPos = CG_RocketTrail_lastPos
       var t
       var startTime
       var contents
       var lastContents
       var es
-      var up = [0, 0, 0]
+      var up = CG_RocketTrail_up
       var smoke
 
       if (cg_noProjectileTrail.integer) {
@@ -191227,21 +194317,29 @@
     CG_PlasmaTrail
     ==========================
     */
+    // JS: made once, as in CG_RocketTrail
+    var CG_PlasmaTrail_velocity = [0, 0, 0]
+    var CG_PlasmaTrail_xvelocity = [0, 0, 0]
+    var CG_PlasmaTrail_origin = [0, 0, 0]
+    var CG_PlasmaTrail_offset = [0, 0, 0]
+    var CG_PlasmaTrail_xoffset = [0, 0, 0]
+    var CG_PlasmaTrail_v = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+
     function CG_PlasmaTrail(cent, wi) {
       var le
       // eslint-disable-next-line no-shadow
       var re
       var es
-      var velocity = [0, 0, 0]
-      var xvelocity = [0, 0, 0]
-      var origin = [0, 0, 0]
-      var offset = [0, 0, 0]
-      var xoffset = [0, 0, 0]
-      var v = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
+      var velocity = CG_PlasmaTrail_velocity
+      var xvelocity = CG_PlasmaTrail_xvelocity
+      var origin = CG_PlasmaTrail_origin
+      var offset = CG_PlasmaTrail_offset
+      var xoffset = CG_PlasmaTrail_xoffset
+      var v = CG_PlasmaTrail_v
 
       var waterScale = 1.0
 
@@ -191386,6 +194484,11 @@
     The server says this item is used on this level
     =================
     */
+    // JS: made once, so that the call of every frame (the weapon is already
+    // registered) does not allocate; trap_R_ModelBounds sets them
+    var CG_RegisterWeapon_mins = [0, 0, 0]
+    var CG_RegisterWeapon_maxs = [0, 0, 0]
+
     function CG_RegisterWeapon(weaponNum) {
       var weaponInfo
       var item
@@ -191393,8 +194496,8 @@
       var ammo
       var ammoNum
       var path
-      var mins = [0, 0, 0]
-      var maxs = [0, 0, 0]
+      var mins = CG_RegisterWeapon_mins
+      var maxs = CG_RegisterWeapon_maxs
       var i
 
       weaponInfo = cg_weapons[weaponNum]
@@ -191807,18 +194910,30 @@
     angle)
     ===============
     */
+    // JS: the trace, the refEntity_t and the vectors that C keeps on the stack
+    // are made once, so that a lightning gun firing does not allocate every
+    // frame; each one is set (beam cleared) before it is read
+    var CG_LightningBolt_trace = new trace_t()
+    var CG_LightningBolt_beam = new refEntity_t()
+    var CG_LightningBolt_forward = [0, 0, 0]
+    var CG_LightningBolt_muzzlePoint = [0, 0, 0]
+    var CG_LightningBolt_endPoint = [0, 0, 0]
+    var CG_LightningBolt_angle = [0, 0, 0]
+    var CG_LightningBolt_angles = [0, 0, 0]
+    var CG_LightningBolt_dir = [0, 0, 0]
+
     function CG_LightningBolt(cent, origin) {
-      var trace = new trace_t()
-      var beam = new refEntity_t()
-      var forward = [0, 0, 0]
-      var muzzlePoint = [0, 0, 0]
-      var endPoint = [0, 0, 0]
+      var trace = CG_LightningBolt_trace
+      var beam = CG_LightningBolt_beam
+      var forward = CG_LightningBolt_forward
+      var muzzlePoint = CG_LightningBolt_muzzlePoint
+      var endPoint = CG_LightningBolt_endPoint
       var anim
-      var angle = [0, 0, 0]
+      var angle = CG_LightningBolt_angle
       var i
       var a
-      var angles = [0, 0, 0]
-      var dir = [0, 0, 0]
+      var angles = CG_LightningBolt_angles
+      var dir = CG_LightningBolt_dir
 
       if (cent.currentState.weapon !== WP_LIGHTNING) {
         return
@@ -191977,15 +195092,24 @@
     sound should only be done on the world model case.
     =============
     */
+    // JS: the refEntity_t, the angles and the orientation that C keeps on the
+    // stack are made once, as in CG_General; angles are set before they are
+    // read, and trap_R_LerpTag sets all of lerped
+    var CG_AddPlayerWeapon_gun = new refEntity_t()
+    var CG_AddPlayerWeapon_barrel = new refEntity_t()
+    var CG_AddPlayerWeapon_flash = new refEntity_t()
+    var CG_AddPlayerWeapon_angles = [0, 0, 0]
+    var CG_AddPlayerWeapon_lerped = new orientation_t()
+
     function CG_AddPlayerWeapon(parent, ps, cent, _team) {
-      var gun = new refEntity_t()
-      var barrel = new refEntity_t()
-      var flash = new refEntity_t()
-      var angles = [0, 0, 0]
+      var gun = CG_AddPlayerWeapon_gun
+      var barrel = CG_AddPlayerWeapon_barrel
+      var flash = CG_AddPlayerWeapon_flash
+      var angles = CG_AddPlayerWeapon_angles
       var weaponNum
       var weapon
       var nonPredictedCent
-      var lerped = new orientation_t()
+      var lerped = CG_AddPlayerWeapon_lerped
       var ci
       var scale
 
@@ -192166,14 +195290,20 @@
     Add the weapon, and flash for the player's view
     ==============
     */
+    // JS: made once, as in CG_General; angles and origin are set before they
+    // are read
+    var CG_AddViewWeapon_hand = new refEntity_t()
+    var CG_AddViewWeapon_angles = [0, 0, 0]
+    var CG_AddViewWeapon_origin = [0, 0, 0]
+
     function CG_AddViewWeapon(ps) {
-      var hand = new refEntity_t()
+      var hand = CG_AddViewWeapon_hand
       var cent
       var ci
       var fovOffset
-      var angles = [0, 0, 0]
+      var angles = CG_AddViewWeapon_angles
       var weapon
-      var origin = [0, 0, 0]
+      var origin = CG_AddViewWeapon_origin
 
       if (ps.persistant[PERS_TEAM] === TEAM_SPECTATOR) {
         return
@@ -194538,6 +197668,33 @@
       this.pointcontents = null
     }
 
+    // JS: memset of a pmove_t, for the ones that are made once
+    // eslint-disable-next-line no-unused-vars
+    function pmove_clear(p) {
+      var i
+
+      p.ps = null
+      usercmd_clear(p.cmd)
+      p.tracemask = 0
+      p.debugLevel = 0
+      p.noFootsteps = false
+      p.gauntletHit = false
+      p.framecount = 0
+      p.numtouch = 0
+      for (i = 0; i < MAXTOUCH; i++) {
+        p.touchents[i] = 0
+      }
+      VectorClear(p.mins)
+      VectorClear(p.maxs)
+      p.watertype = 0
+      p.waterlevel = 0
+      p.xyspeed = 0
+      p.pmove_fixed = 0
+      p.pmove_msec = 0
+      p.trace = null
+      p.pointcontents = null
+    }
+
     function animation_t() {
       this.firstFrame = 0
       this.numFrames = 0
@@ -195324,6 +198481,9 @@
       return null
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var BG_PlayerTouchesItem_origin = [0, 0, 0]
+
     /*
     ============
     BG_PlayerTouchesItem
@@ -195334,7 +198494,7 @@
     */
     // eslint-disable-next-line no-unused-vars
     function BG_PlayerTouchesItem(ps, item, atTime) {
-      var origin = [0, 0, 0]
+      var origin = BG_PlayerTouchesItem_origin
 
       BG_EvaluateTrajectory(item.pos, atTime, origin)
 
@@ -195668,6 +198828,9 @@
       ps.eventSequence = ps.eventSequence + 1
     }
 
+    // JS: the vector that C keeps on the stack, made once (see PORTING.md)
+    var BG_TouchJumpPad_angles = [0, 0, 0]
+
     /*
     ========================
     BG_TouchJumpPad
@@ -195675,7 +198838,7 @@
     */
     // eslint-disable-next-line no-unused-vars
     function BG_TouchJumpPad(ps, jumppad) {
-      var angles = [0, 0, 0]
+      var angles = BG_TouchJumpPad_angles
       var p
       var effectNum
 
@@ -196652,12 +199815,15 @@
     Bitmap_Draw
     =================
     */
+    // JS: made once (set before it is read; the renderer copies the color)
+    var Bitmap_Draw_tempcolor = [0, 0, 0, 0]
+
     function Bitmap_Draw(b) {
       var x
       var y
       var w
       var h
-      var tempcolor = [0, 0, 0, 0]
+      var tempcolor = Bitmap_Draw_tempcolor
       var color
 
       x = b.generic.x
@@ -198927,11 +202093,14 @@
       trap_R_SetColor(null)
     }
 
+    // JS: made once (set before it is read; the renderer copies the color)
+    var UI_DrawBannerString_drawcolor = [0, 0, 0, 0]
+
     function UI_DrawBannerString(x, y, str, style, color) {
       var s
       var ch
       var width
-      var drawcolor = [0, 0, 0, 0]
+      var drawcolor = UI_DrawBannerString_drawcolor
 
       // find the width of the drawn text
       width = 0
@@ -199056,8 +202225,11 @@
     UI_DrawProportionalString
     =================
     */
+    // JS: made once (set before it is read; the renderer copies the color)
+    var UI_DrawProportionalString_drawcolor = [0, 0, 0, 0]
+
     function UI_DrawProportionalString(x, y, str, style, color) {
-      var drawcolor = [0, 0, 0, 0]
+      var drawcolor = UI_DrawProportionalString_drawcolor
       var width
       var sizeScale
 
@@ -199211,11 +202383,14 @@
     UI_DrawString2
     =================
     */
+    // JS: made once (set before it is read; the renderer copies the color)
+    var UI_DrawString2_tempcolor = [0, 0, 0, 0]
+
     function UI_DrawString2(x, y, str, color, charw, charh) {
       var s
       var ch
       var forceColor = false //APSFIXME;
-      var tempcolor = [0, 0, 0, 0]
+      var tempcolor = UI_DrawString2_tempcolor
       var ax
       var ay
       var aw
@@ -199279,14 +202454,20 @@
     UI_DrawString
     =================
     */
+    // JS: made once (each one is set before it is read; UI_DrawString2 and the
+    // renderer only read them)
+    var UI_DrawString_newcolor = [0, 0, 0, 0]
+    var UI_DrawString_lowlight = [0, 0, 0, 0]
+    var UI_DrawString_dropcolor = [0, 0, 0, 0]
+
     function UI_DrawString(x, y, str, style, color) {
       var len
       var charw
       var charh
-      var newcolor = [0, 0, 0, 0]
-      var lowlight = [0, 0, 0, 0]
+      var newcolor = UI_DrawString_newcolor
+      var lowlight = UI_DrawString_lowlight
       var drawcolor
-      var dropcolor = [0, 0, 0, 0]
+      var dropcolor = UI_DrawString_dropcolor
 
       if (!str) {
         return
@@ -199681,15 +202862,16 @@
     ================
     */
     // JS: takes the values of the four float pointers and returns them adjusted
-    // as { x, y, w, h }
+    // as { x, y, w, h }, an object made once (every caller reads it at once)
+    var UI_AdjustFrom640_r = { x: 0, y: 0, w: 0, h: 0 }
+
     function UI_AdjustFrom640(x, y, w, h) {
       // expect valid pointers
-      return {
-        x: x * uis.xscale + uis.bias,
-        y: y * uis.yscale,
-        w: w * uis.xscale,
-        h: h * uis.yscale,
-      }
+      UI_AdjustFrom640_r.x = x * uis.xscale + uis.bias
+      UI_AdjustFrom640_r.y = y * uis.yscale
+      UI_AdjustFrom640_r.w = w * uis.xscale
+      UI_AdjustFrom640_r.h = h * uis.yscale
+      return UI_AdjustFrom640_r
     }
 
     function UI_DrawNamedPic(x, y, width, height, picname) {
@@ -206098,18 +209280,28 @@
     ===============
     */
 
+    // JS: the refdef_t, the refEntity_t and the vectors that C keeps on the stack
+    // are made once, so that the main menu does not allocate every frame; each
+    // one is cleared or set before it is read (color is only read), and the
+    // renderer copies them
+    var Main_MenuDraw_refdef = new refdef_t()
+    var Main_MenuDraw_ent = new refEntity_t()
+    var Main_MenuDraw_origin = [0, 0, 0]
+    var Main_MenuDraw_angles = [0, 0, 0]
+    var Main_MenuDraw_color = [0.5, 0, 0, 1]
+
     function Main_MenuDraw() {
-      var refdef = new refdef_t()
-      var ent = new refEntity_t()
-      var origin = [0, 0, 0]
-      var angles = [0, 0, 0]
+      var refdef = Main_MenuDraw_refdef
+      var ent = Main_MenuDraw_ent
+      var origin = Main_MenuDraw_origin
+      var angles = Main_MenuDraw_angles
       var adjust
       var x
       var y
       var w
       var h
       var adj
-      var color = [0.5, 0, 0, 1]
+      var color = Main_MenuDraw_color
 
       // setup the refdef
 
@@ -208683,9 +211875,12 @@
     UI_PositionEntityOnTag
     ======================
     */
+    // JS: made once (trap_CM_LerpTag sets all of it)
+    var UI_PositionEntityOnTag_lerped = new orientation_t()
+
     function UI_PositionEntityOnTag(entity, parent, parentModel, tagName) {
       var i
-      var lerped = new orientation_t()
+      var lerped = UI_PositionEntityOnTag_lerped
 
       // lerp the tag
       trap_CM_LerpTag(
@@ -208713,13 +211908,19 @@
     UI_PositionRotatedEntityOnTag
     ======================
     */
+    // JS: made once (trap_CM_LerpTag sets all of lerped, MatrixMultiply all of
+    // tempAxis)
+    var UI_PositionRotatedEntityOnTag_lerped = new orientation_t()
+    var UI_PositionRotatedEntityOnTag_tempAxis = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+
     function UI_PositionRotatedEntityOnTag(entity, parent, parentModel, tagName) {
       var i
-      var lerped = new orientation_t()
-      var tempAxis = []
-      for (i = 0; i < 3; i++) {
-        tempAxis.push([0, 0, 0])
-      }
+      var lerped = UI_PositionRotatedEntityOnTag_lerped
+      var tempAxis = UI_PositionRotatedEntityOnTag_tempAxis
 
       // lerp the tag
       trap_CM_LerpTag(
@@ -208885,7 +212086,10 @@
     ==================
     */
     // JS: takes the values of the angle and swinging pointers of C and returns
-    // them as { angle, swinging }
+    // them as { angle, swinging }, an object made once (each caller reads it at
+    // once)
+    var UI_SwingAngles_result = { angle: 0, swinging: false }
+
     function UI_SwingAngles(
       destination,
       swingTolerance,
@@ -208907,7 +212111,9 @@
       }
 
       if (!swinging) {
-        return { angle: angle, swinging: swinging }
+        UI_SwingAngles_result.angle = angle
+        UI_SwingAngles_result.swinging = swinging
+        return UI_SwingAngles_result
       }
 
       // modify the speed depending on the delta
@@ -208946,7 +212152,9 @@
       } else if (swing < -clampTolerance) {
         angle = AngleMod(destination + (clampTolerance - 1))
       }
-      return { angle: angle, swinging: swinging }
+      UI_SwingAngles_result.angle = angle
+      UI_SwingAngles_result.swinging = swinging
+      return UI_SwingAngles_result
     }
 
     /*
@@ -208954,9 +212162,13 @@
     UI_MovedirAdjustment
     ======================
     */
+    // JS: made once (set before they are read)
+    var UI_MovedirAdjustment_relativeAngles = [0, 0, 0]
+    var UI_MovedirAdjustment_moveVector = [0, 0, 0]
+
     function UI_MovedirAdjustment(pi) {
-      var relativeAngles = [0, 0, 0]
-      var moveVector = [0, 0, 0]
+      var relativeAngles = UI_MovedirAdjustment_relativeAngles
+      var moveVector = UI_MovedirAdjustment_moveVector
 
       VectorSubtract(pi.viewAngles, pi.moveAngles, relativeAngles)
       AngleVectors(relativeAngles, moveVector, null, null)
@@ -208997,10 +212209,15 @@
     UI_PlayerAngles
     ===============
     */
+    // JS: made once (set or cleared before they are read)
+    var UI_PlayerAngles_legsAngles = [0, 0, 0]
+    var UI_PlayerAngles_torsoAngles = [0, 0, 0]
+    var UI_PlayerAngles_headAngles = [0, 0, 0]
+
     function UI_PlayerAngles(pi, legs, torso, head) {
-      var legsAngles = [0, 0, 0]
-      var torsoAngles = [0, 0, 0]
-      var headAngles = [0, 0, 0]
+      var legsAngles = UI_PlayerAngles_legsAngles
+      var torsoAngles = UI_PlayerAngles_torsoAngles
+      var headAngles = UI_PlayerAngles_headAngles
       var dest
       var adjust
       var sw
@@ -209089,8 +212306,11 @@
     UI_PlayerFloatSprite
     ===============
     */
+    // JS: made once (cleared before it is used; the renderer copies it)
+    var UI_PlayerFloatSprite_ent = new refEntity_t()
+
     function UI_PlayerFloatSprite(_pi, origin, shader) {
-      var ent = new refEntity_t()
+      var ent = UI_PlayerFloatSprite_ent
 
       refEntity_clear(ent)
       VectorCopy(origin, ent.origin)
@@ -209143,21 +212363,37 @@
     UI_DrawPlayer
     ===============
     */
+    // JS: the refdef_t, the refEntity_t and the vectors that C keeps on the stack
+    // are made once, so that the player model of the menus does not allocate
+    // every frame; mins and maxs are only read, origin and angles are set before
+    // they are read, and every refEntity_t is cleared before it is read
+    var UI_DrawPlayer_refdef = new refdef_t()
+    var UI_DrawPlayer_legs = new refEntity_t()
+    var UI_DrawPlayer_torso = new refEntity_t()
+    var UI_DrawPlayer_head = new refEntity_t()
+    var UI_DrawPlayer_gun = new refEntity_t()
+    var UI_DrawPlayer_barrel = new refEntity_t()
+    var UI_DrawPlayer_flash = new refEntity_t()
+    var UI_DrawPlayer_origin = [0, 0, 0]
+    var UI_DrawPlayer_mins = [-16, -16, -24]
+    var UI_DrawPlayer_maxs = [16, 16, 32]
+    var UI_DrawPlayer_angles = [0, 0, 0]
+
     function UI_DrawPlayer(x, y, w, h, pi, time) {
-      var refdef = new refdef_t()
-      var legs = new refEntity_t()
-      var torso = new refEntity_t()
-      var head = new refEntity_t()
-      var gun = new refEntity_t()
-      var barrel = new refEntity_t()
-      var flash = new refEntity_t()
-      var origin = [0, 0, 0]
+      var refdef = UI_DrawPlayer_refdef
+      var legs = UI_DrawPlayer_legs
+      var torso = UI_DrawPlayer_torso
+      var head = UI_DrawPlayer_head
+      var gun = UI_DrawPlayer_gun
+      var barrel = UI_DrawPlayer_barrel
+      var flash = UI_DrawPlayer_flash
+      var origin = UI_DrawPlayer_origin
       var renderfx
-      var mins = [-16, -16, -24]
-      var maxs = [16, 16, 32]
+      var mins = UI_DrawPlayer_mins
+      var maxs = UI_DrawPlayer_maxs
       var len
       var xx
-      var angles = [0, 0, 0]
+      var angles = UI_DrawPlayer_angles
       var adj
 
       if (
@@ -209193,6 +212429,11 @@
       refEntity_clear(legs)
       refEntity_clear(torso)
       refEntity_clear(head)
+      // JS: gun and flash are cleared here too, as the new objects of each call
+      // were: C reads them uncleared without a weapon (gun) or a flash model (the
+      // origin of the flash dlight)
+      refEntity_clear(gun)
+      refEntity_clear(flash)
 
       refdef.rdflags = RDF_NOWORLDMODEL
 
