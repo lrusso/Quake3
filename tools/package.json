@@ -5,5 +5,8 @@
   "license": "GPL-2.0",
   "dependencies": {
     "acorn": "^8.19.2"
+  },
+  "devDependencies": {
+    "terser": "5.36.0"
   }
 }

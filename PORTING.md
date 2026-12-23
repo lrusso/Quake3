@@ -10,10 +10,11 @@ Everything is vanilla ES5 JavaScript with no dependencies. Browser APIs newer th
 
 ## Layout
 
-The project is two files, both written by hand:
+The game is two files written by hand, and one made from `Quake3.js`:
 
-- `Quake3.htm` is the page: it loads `Quake3.js` from its folder, lets the user choose the pk3 files and a profile (or reads `DEMO.pk3` next to it with `?demo`; `?lrusso` adds the user's profile, embedded in the page) and starts the game with `embedQuake3`. Once the game shows (`cbStarted`), it keeps the screen on with a screen wake lock (`startWakeLock`, where the browser has `navigator.wakeLock`), asked for again when the browser releases it.
+- `Quake3.htm` is the page: it loads `Quake3.min.js` from its folder, lets the user choose the pk3 files and a profile (or reads `DEMO.pk3` next to it with `?demo`; `?lrusso` adds the user's profile, embedded in the page) and starts the game with `embedQuake3`. Once the game shows (`cbStarted`), it keeps the screen on with a screen wake lock (`startWakeLock`, where the browser has `navigator.wakeLock`), asked for again when the browser releases it.
 - `Quake3.js` is the whole game in one script. All its code is inside one function, so that only the four functions of the page (`embedQuake3`, `requestEmulatorFullscreenQuake3`, `toggleSoundQuake3` and `downloadProfileFileQuake3`) reach `window`.
+- `Quake3.min.js` is `Quake3.js` minified by `tools/minify.js` (Terser), run after every change of `Quake3.js`. Its options keep the code as it is written: a function called from one place stays a function, not a function expression at the place of the call, which would make a new closure at each call and so garbage in every frame (`reduce_funcs=false`), and the output has only ASCII characters (`ascii_only`: one character above U+00FF makes Chrome keep the whole text of the script as two bytes a character).
 
 The port was written one JavaScript file per C file, with the same base name (`sv_main.c` became `sv_main.js`). Each of those files is a section of `Quake3.js`, which starts with a line like `//### server/sv_main.js ###`. The GPL header of the C file is kept. Functions, globals, constants and struct fields keep their C names, and the code keeps the C order and comments where they help.
 
@@ -268,4 +269,4 @@ A port is checked against the C source: the same C files are compiled with stubs
 
 Code that needs a browser (WebGL, Web Audio, input) is tested in headless Chrome: the installed Chrome started with `--headless=new` and a scratch `--user-data-dir`, from test pages kept outside the project.
 
-Every change to `Quake3.js` is formatted with Prettier (`node tools/prettier fix`), checked with ESLint (`node tools/eslint`), and checked for ES5 with `node tools/check.js --load` (acorn in ES5 mode, the library after ES5, and a run with the ES5 library only).
+Every change to `Quake3.js` is formatted with Prettier (`node tools/prettier fix`), checked with ESLint (`node tools/eslint`), and checked for ES5 with `node tools/check.js --load` (acorn in ES5 mode, the library after ES5, and a run with the ES5 library only; on a copy whose page loads `Quake3.js`, see "Tools" in `AGENTS.md`). Then `node tools/minify.js` makes `Quake3.min.js` again.
