@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-22.
+Notes for AI agents (and people) working on this project. Read this file, then `PORTING.md`, before you change code. Last updated: 2026-12-23.
 
 ## What this is
 
@@ -71,7 +71,7 @@ The port differs from the ioq3 C code on purpose in many places: what the user's
 
 ## Rules that must not be broken
 
-1. **ES5 only**, the language and the library: `var` and function declarations, no `let`, `const`, arrows, classes, template strings, `Map`, `Set`, `Promise`, `Object.assign`, `Math.imul`... Typed arrays only with `set`, `subarray`, indexing and `length` (their `slice`, `fill` and `copyWithin` are ES2015): `Q_fill(array, value, start, end)` (`q_shared.js`) replaces `fill`. `Math.fround` and `Math.imul` only through `Q_fround` and `Q_imul`, which use them when the browser has them. Browser APIs newer than 2015 only behind feature detection. The script of `Quake3.htm` is ES5 too (it reads `DEMO.pk3` with `XMLHttpRequest`, not `fetch`). `node tools/check.js --load` must find nothing (see "Tools").
+1. **ES5 only**, the language and the library: `var` and function declarations, no `let`, `const`, arrows, classes, template strings, `Map`, `Set`, `Promise`, `Object.assign`, `Math.imul`... Typed arrays only with `set`, `subarray`, indexing and `length` (their `slice`, `fill` and `copyWithin` are ES2015): `Q_fill(array, value, start, end)` (`q_shared.js`) replaces `fill`. `Math.fround` and `Math.imul` only through `Q_fround` and `Q_imul`, which use them when the browser has them. Browser APIs newer than 2015 only behind feature detection. The script of `Quake3.htm` is ES5 too (it reads `DEMO.pk3` with `XMLHttpRequest`, not `fetch`), but for the Promises of two browser functions that have no other form, each behind a feature test: the service worker registration and the screen wake lock (`check.js` reports their `.then` and `.catch`). `node tools/check.js --load` must find nothing (see "Tools").
 2. **The function of all the code.** `Quake3.js` is a header comment, `"use strict"`, the line `;(function () {`, the origin check (the first statement: the script stops if it was loaded by a page of another origin), the sections, and the last line `})()`. Nothing but comments may come before `"use strict"`, and no section adds another.
 3. **Only four names reach the page**, all set in `sys/sys_main.js`: `embedQuake3`, `requestEmulatorFullscreenQuake3`, `toggleSoundQuake3` and `downloadProfileFileQuake3` (added on 2026-12-20, when the user asked to save the profile as the asm.js page does). Add another only if the user asks.
 4. **Load order.** Code that runs while the script loads (a top-level `var x = new foo_t()`) may only use what earlier sections define; functions can be used before their declaration.
@@ -107,7 +107,7 @@ The port differs from the ioq3 C code on purpose in many places: what the user's
 - Without `?demo` the red button opens a file chooser for several files, as in the asm.js page: every `.pk3` is part of the game (one pk3, or `pak0.pk3` to `pak8.pk3` of the full game, chosen in any order), and a `.cfg` file chosen with them (the `q3config.cfg` the game writes) is the profile of the player. Without a pk3 nothing starts. The files are read with `FileReader.readAsArrayBuffer` and given to `embedQuake3` (`gameFiles` and `profileFile`). With `?demo` the button reads `DEMO.pk3` next to the page with `XMLHttpRequest` (this needs a web server: from `file://` the browser refuses the request).
 - `?lrusso` (with `?demo` or with chosen files, as in the asm.js page) starts the game with the user's own profile, embedded in the page in base64 (`myProfile`, given to `embedQuake3` as `profileFile` by `customProfile`). A `.cfg` chosen with the pk3 files wins over it, as in the asm.js page, where the chosen one goes to the home folder, which is searched first. The embedded profile is a copy of `~/Downloads/q3config.cfg` as it was on 2026-12-20 (name Leo, `color1` and `color2` 7, `r_mode` 4); to update it, encode that file in base64 again.
 - Keys of the page (Cmd instead of Ctrl on a Mac), each with `preventDefault` and `stopPropagation`, so the browser does not act on it and the key does not reach the game: Ctrl+1 calls `downloadProfileFileQuake3`, which saves the `q3config.cfg` of the game as a file (the asm.js page does it with Ctrl+P; the user chose Ctrl+1 here); Ctrl+3 calls `toggleSoundQuake3`; Ctrl+F calls `requestEmulatorFullscreenQuake3`.
-- `cbStarted` hides the spinner when the first frame is on the screen.
+- `cbStarted` hides the spinner when the first frame is on the screen, and calls `startWakeLock()`, which keeps the screen on while the game runs (2026-12-23): it asks for a screen wake lock (`navigator.wakeLock.request("screen")`, only where the browser has `navigator.wakeLock`; a refused request is ignored), asks for it again when the lock is released, and when the page shows again (`visibilitychange`: the browser releases the lock while the page is hidden). Its code (`wakeLock`, `wakeLockEnabled`, `startWakeLock`, `requestWakeLock`, `onVisibilityChange`) is above `base64ToArrayBuffer`, where the user asked for it.
 
 ### embedQuake3(config)
 
@@ -210,7 +210,7 @@ Besides `check.js`, the syntax can be verified with acorn by itself: `node tools
 - The wheel: 25 small trackpad events make one weapon change, three notches make three.
 - About 59 frames per second at 1280x800 on q3dm17 with bots; the console clean in every run.
 
-## History (2026-12-19 to 2026-12-22)
+## History (2026-12-19 to 2026-12-23)
 
 The port was written section by section from ioq3, with several agents working in parallel on the renderer, the sound, the client, the bot AI and the browser side, then joined and tested. The bugs found while testing, and their fixes:
 
@@ -312,6 +312,10 @@ The port was written section by section from ioq3, with several agents working i
     - Found on the way, and fixed at the user's request: a renderer crash, the C bug of `FixRenderCommandList` (see "Undefined behaviour of C made defined" in `PORTING.md`). Reproduced on q3dm17 with the railgun in view and a power-up the map does not have (its HUD icon is made in the middle of the frame): an "Internal error" in `RB_CalcFogTexCoords`. With the fix, verified in headless Chrome with a clean console: no error with each of the six power-ups and with a bot of a new model loaded by the scoreboard, and every re-keyed surface keeps its entity, fog and dlight bits and moves to the next shader index.
     - Note for testing: the 11 flares of q3dm17 have fog 1 on a map with no fog (`ParseFlare` adds 1 to the fog of the BSP, as C does); that is not this bug.
     - The user wanted only the renderer fix in this change, so the fix of item 25 (no `*fall1.wav` for a dead body in `EV_FALL_FAR`) was removed: that code is as in C again.
+
+27. The user asked for the same wake lock logic as one of their other pages in `Quake3.htm` (2026-12-23), and for its code above `// decodes the base64 of a file into an ArrayBuffer`. The page keeps the screen on while the game runs (see "The page"); `Quake3.js` did not change.
+
+    - Checked: the user's Prettier and ESLint find nothing new; `check.js` reports the `.then` and `.catch` of `navigator.wakeLock.request`, as it did those of the service worker. Headless Chrome with `DEMO.pk3` given to the file input: no lock before the game, a `screen` lock once `cbStarted` ran, a new lock after the first was released, nothing new in the console.
 
 ## Open items / not verified
 
