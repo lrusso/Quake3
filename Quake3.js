@@ -208326,11 +208326,12 @@
       }
       UI_PopMenu()
       UI_CreditMenu()
-      // JS: the game stays paused behind the credits, at the user's request. In
-      // C UI_PopMenu closes the last menu and sets cl_paused to 0 before the
-      // credits open, so the server ran on behind them: in single player every
-      // bot still joining was announced (PlayerIntroSound)
-      trap_Cvar_Set("cl_paused", "1")
+      // JS: the sound and the music are silent behind the credits, at the
+      // user's request. The game runs on behind them (UI_PopMenu sets cl_paused
+      // to 0), so in C its music and loops go on, and in single player every
+      // bot still joining is announced (PlayerIntroSound)
+      trap_Cvar_Set("s_volume", "0")
+      trap_Cvar_Set("s_musicvolume", "0")
     }
 
     /*
