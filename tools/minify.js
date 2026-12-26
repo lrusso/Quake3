@@ -35,6 +35,12 @@ var TERSER_OPTIONS = [
   "ascii_only=true,wrap_func_args=false",
 ]
 
+// The license asks for it: Terser takes out all the comments.
+var NOTICE =
+  "/* Quake3: ioquake3 (https://github.com/ioquake/ioq3) in JavaScript. " +
+  "Copyright (C) 1999-2005 Id Software, Inc. GPL 2.0 or later: see LICENSE.TXT " +
+  "and LICENSE-OTHERS.TXT. */\n"
+
 function megabytes(bytes) {
   return (bytes / 1048576).toFixed(2) + " MB"
 }
@@ -62,7 +68,8 @@ function main() {
     process.exit(result.status || 1)
   }
 
-  text = fs.readFileSync(OUTPUT, "utf8")
+  text = NOTICE + fs.readFileSync(OUTPUT, "utf8")
+  fs.writeFileSync(OUTPUT, text)
   for (i = 0; i < text.length; i++) {
     if (text.charCodeAt(i) > 127) {
       throw new Error("Quake3.min.js has a character that is not ASCII")

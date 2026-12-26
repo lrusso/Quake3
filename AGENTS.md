@@ -49,9 +49,11 @@ Status: complete. Menus, single player, bots, all weapons, sound, demos, the con
 ```
 Quake3.htm   the page and its CSS: the red button picks the pk3 files and a profile (or plays DEMO.pk3 with ?demo), ?lrusso adds the user's profile, calls embedQuake3; Ctrl+1, Ctrl+3, Ctrl+F
 Quake3.js    the whole game, in one function: 233 sections (122 engine, 111 in the three modules), about 224,700 lines
-Quake3.min.js  Quake3.js minified (one line, about 1.7 MB), made by tools/minify.js: the script that Quake3.htm loads
+Quake3.min.js  Quake3.js minified (the license notice and one line, about 1.7 MB), made by tools/minify.js: the script that Quake3.htm loads
 PORTING.md   how the C code was translated: layout, types, structs, module interface, printing, errors
 AGENTS.md    this file
+LICENSE.TXT  GPL v2, the license of ioq3 (version 2 or later)
+LICENSE-OTHERS.TXT  the licenses of the parts from other works: libjpeg, Emscripten's OpenAL, the ADPCM coder
 tools/       the user's Prettier and ESLint scripts, the ES5 checker and the minifier (Node); not needed to play
 ```
 
@@ -354,6 +356,8 @@ The port was written section by section from ioq3, with several agents working i
     - The way the user chose. A first fix that kept the game paused behind the credits (`cl_paused` 1 again) silenced the names but not the music or the loops; it was removed, since the volume covers all three with less code. A try with `s_stop`, which also cut the click of YES, was dropped too.
     - Verified in headless Chrome on q3dm7 (4 bots, whose names come 1 to 5.5 seconds after YES when it is pressed 2 seconds after the map is on the screen), with a background track (`music music/win.wav`, since the maps of the demo data have none), measured with an analyser on the output of the page: the peak behind the credits went from 0.31 to 0 with OpenAL and from 0.21 to 0 with the DMA backend. The two pages of credits are shown, and the second key still quits and reloads the page.
     - A clean console in every run; `check.js --load`, acorn, Prettier and ESLint as in "Tools". `Quake3.min.js` made again with `tools/minify.js`.
+
+31. The user asked for the license files (`LICENSE.TXT`, `LICENSE-OTHERS.TXT`) and for the license notice in `Quake3.min.js` (2026-12-25). `tools/minify.js` puts it (`NOTICE`) before the code, since Terser takes out the comments; the rest of `Quake3.min.js` is the same, byte for byte. Code ported from another work needs its license in `LICENSE-OTHERS.TXT`.
 
 ## Open items / not verified
 
